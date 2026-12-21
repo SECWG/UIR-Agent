@@ -60,21 +60,21 @@ func (m *Session) openRelay(id string) error {
 	return nil
 }
 
-// 平台通过当前认证控制连接发起会话；目标只来自随后认证的数据通道。
-// 字节直接流式转发，不落盘，不进入本机执行队列，也不处理 SSH 凭据。
+// serveRelay 由已认证的控制连接发起，只接受后续已认证数据通道提供的目标地址。
+// SSH 数据直接转发，不落盘，不占执行名额，也不解析 SSH 凭据。
 func (m *Session) serveRelay(id string) error {
 	ctx, cancel := context.WithTimeout(m.ctx, 8*time.Hour)
 	defer cancel()
 	dialCtx, stop := context.WithTimeout(ctx, 15*time.Second)
 	c, _, err := websocket.Dial(dialCtx, strings.Replace(m.id.Server, "http", "ws", 1)+"/v1/agent/relay/"+id, &websocket.DialOptions{
-		HTTPClient: m.client, HTTPHeader: http.Header{"Authorization": {"Bearer " + m.id.Credential}, "X-Device-Id": {m.id.DeviceID}}, Subprotocols: []string{"wg-ir.relay.v1"},
+		HTTPClient: m.client, HTTPHeader: http.Header{"Authorization": {"Bearer " + m.id.Credential}, "X-Device-Id": {m.id.DeviceID}}, Subprotocols: []string{"uir.relay.v1"},
 	})
 	stop()
 	if err != nil {
 		return err
 	}
 	defer c.CloseNow()
-	if c.Subprotocol() != "wg-ir.relay.v1" {
+	if c.Subprotocol() != "uir.relay.v1" {
 		return errors.New("unsupported relay protocol")
 	}
 	c.SetReadLimit(256 * 1024)
@@ -125,7 +125,7 @@ func (m *Session) serveRelay(id string) error {
 	case <-ctx.Done():
 		err = ctx.Err()
 	case err = <-finished:
-		// 一侧结束即关闭整条 SSH 传输，不重连或重放任何字节。
+		// 任一端断开都结束本次传输，避免重连时重放数据。
 		received = 1
 	}
 	cancel()

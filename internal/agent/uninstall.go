@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -42,16 +43,21 @@ type uninstallResult struct {
 	Residuals []string `json:"residuals"`
 }
 
-// UninstallIntent 在 Serve 的文件、终端和存储句柄全部关闭后交给入口完成清理。
+// UninstallIntent 在 Serve 关闭文件、终端和任务库后交给启动入口完成清理。
 type UninstallIntent struct {
-	plan   uninstallPlan
-	finish func(uninstallResult) error
-	abort  func()
+	directory  *os.Root
+	useDefault bool
+	finish     func(uninstallResult) error
+	abort      func()
 }
 
 func (*UninstallIntent) Error() string { return "client uninstall requested" }
 
 func prepareUninstall(e *execution.Engine, raw []byte, o Options, id state.Identity) (*UninstallIntent, error) {
+	// 独立清理进程只能直连平台发送回执。经中继接入时拒绝卸载，避免绕过中继或提前删除身份。
+	if o.Relay.Enabled() {
+		return nil, errors.New("UNINSTALL_UNAVAILABLE_VIA_RELAY")
+	}
 	var request uninstallRequest
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -77,10 +83,6 @@ func prepareUninstallIntent(request uninstallRequest, o Options, id state.Identi
 	if err != nil {
 		return nil, errors.New("UNINSTALL_PATH_UNAVAILABLE")
 	}
-	dataDir, err := filepath.EvalSymlinks(dir)
-	if err != nil || filepath.Dir(dataDir) == dataDir {
-		return nil, errors.New("UNINSTALL_PATH_UNAVAILABLE")
-	}
 	file, err := os.Open(executable)
 	if err != nil {
 		return nil, errors.New("UNINSTALL_PATH_UNAVAILABLE")
@@ -91,31 +93,119 @@ func prepareUninstallIntent(request uninstallRequest, o Options, id state.Identi
 	if err != nil {
 		return nil, errors.New("UNINSTALL_PATH_UNAVAILABLE")
 	}
+	directory, err := openUninstallDir(dir)
+	if err != nil {
+		return nil, errors.New("UNINSTALL_PATH_UNAVAILABLE")
+	}
 	plan := uninstallPlan{ID: request.ID, Token: request.Token, Server: id.Server, Executable: executable,
-		SHA256: hex.EncodeToString(hash.Sum(nil)), DataDir: dataDir, Proxy: o.Proxy, PID: os.Getpid()}
+		SHA256: hex.EncodeToString(hash.Sum(nil)), DataDir: dir, Proxy: o.Proxy, PID: os.Getpid()}
 	finish, abort, err := prepareUninstallCleanup(plan)
+	if err != nil {
+		directory.Close()
+		return nil, err
+	}
+	return &UninstallIntent{
+		directory:  directory,
+		useDefault: o.DefaultDataDir && executableOutsideDataDir(dir, executable),
+		finish:     finish,
+		abort: func() {
+			directory.Close()
+			abort()
+		},
+	}, nil
+}
+
+// executableOutsideDataDir 判断能否整目录清理，避免误删尚未单独校验哈希的程序文件。
+func executableOutsideDataDir(dir, executable string) bool {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	relative, err := filepath.Rel(resolved, executable)
+	return err == nil && !filepath.IsLocal(relative)
+}
+
+// openUninstallDir 在确认卸载前打开目录。关闭任务库和日志后仍须核对路径指向同一目录。
+func openUninstallDir(dir string) (*os.Root, error) {
+	if !filepath.IsAbs(dir) || filepath.Dir(filepath.Clean(dir)) == filepath.Clean(dir) {
+		return nil, errors.New("invalid data directory")
+	}
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &UninstallIntent{plan: plan, finish: finish, abort: abort}, nil
-}
-
-// 只移除专属数据库和任务缓存；目录内其他文件及程序所在目录均不递归删除。
-func removeAgentData(dir string) []string {
-	residuals := []string{}
-	if !filepath.IsAbs(dir) || filepath.Dir(filepath.Clean(dir)) == filepath.Clean(dir) {
-		return []string{dir}
-	}
-	if info, err := os.Lstat(dir); err == nil && (!info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
-		return []string{dir}
+	if !info.IsDir() {
+		return nil, errors.New("data directory must be a real directory")
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			residuals = append(residuals, dir)
-		}
-		return residuals
+		return nil, err
 	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		root.Close()
+		return nil, errors.New("data directory changed before uninstall")
+	}
+	return root, nil
+}
+
+func removeAgentData(root *os.Root, useDefault bool) []string {
+	dir := root.Name()
+	info, err := root.Stat(".")
+	current, pathErr := os.Lstat(dir)
+	if err != nil || pathErr != nil || !os.SameFile(info, current) {
+		root.Close()
+		return []string{dir}
+	}
+	owned := state.OwnsDataDir(root, info)
+	wholeDir := useDefault && owned
+	var residuals []string
+	if wholeDir {
+		residuals = removeManagedContents(root)
+	} else {
+		residuals = removeKnownAgentFiles(root)
+	}
+	if owned && len(residuals) == 0 {
+		if err := root.Remove(state.ManagedDirMarker); err != nil && !errors.Is(err, os.ErrNotExist) {
+			residuals = append(residuals, filepath.Join(dir, state.ManagedDirMarker))
+		}
+	}
+	root.Close()
+	current, err = os.Lstat(dir)
+	if err == nil && os.SameFile(info, current) {
+		err = os.Remove(dir)
+		if !wholeDir && errors.Is(err, os.ErrExist) {
+			return residuals // 用户自有文件可以留在目录中。
+		}
+	} else if err == nil {
+		return append(residuals, dir)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		residuals = append(residuals, dir)
+	}
+	return residuals
+}
+
+func removeManagedContents(root *os.Root) []string {
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return []string{root.Name()}
+	}
+	residuals := []string{}
+	for _, entry := range entries {
+		if entry.Name() == state.ManagedDirMarker {
+			continue // 保留归属标记，便于清理中断后继续核验。
+		}
+		if err := root.RemoveAll(entry.Name()); err != nil {
+			residuals = append(residuals, filepath.Join(root.Name(), entry.Name()))
+		}
+	}
+	return residuals
+}
+
+func removeKnownAgentFiles(root *os.Root) []string {
+	residuals := []string{}
+	dir := root.Name()
 	if err := root.RemoveAll("tasks"); err != nil {
 		residuals = append(residuals, filepath.Join(dir, "tasks"))
 	}
@@ -125,13 +215,11 @@ func removeAgentData(dir string) []string {
 			residuals = append(residuals, filepath.Join(dir, name))
 		}
 	}
-	root.Close()
-	_ = os.Remove(dir) // 只移除空目录，保留用户后来放入的其他文件。
 	return residuals
 }
 
 func FinishUninstall(intent *UninstallIntent) error {
-	result := uninstallResult{Status: "completed", Residuals: removeAgentData(intent.plan.DataDir)}
+	result := uninstallResult{Status: "completed", Residuals: removeAgentData(intent.directory, intent.useDefault)}
 	if len(result.Residuals) != 0 {
 		result.Status = "partial"
 	}

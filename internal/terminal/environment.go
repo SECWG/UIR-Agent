@@ -11,7 +11,7 @@ func ValidSize(cols, rows int) bool { return cols >= 20 && cols <= 500 && rows >
 func Environment() []string {
 	env := []string{}
 	for _, value := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(value), "WG_IR_") {
+		if !strings.HasPrefix(strings.ToUpper(value), "UIR_") {
 			env = append(env, value)
 		}
 	}

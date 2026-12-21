@@ -49,7 +49,7 @@ func (e *Engine) flush(ctx context.Context, client *http.Client, id state.Identi
 		}
 		return pending[i].Run.ID < pending[j].Run.ID
 	})
-	// Control recovery never waits for an HTTP transfer.
+	// 先补发任务结果，避免 HTTP 文件传输阻塞控制连接恢复。
 	for _, r := range pending {
 		if ctx.Err() != nil {
 			return
@@ -113,11 +113,14 @@ func (e *Engine) flush(ctx context.Context, client *http.Client, id state.Identi
 			if due.After(time.Now()) {
 				continue
 			}
-			// Task IDs are validated UUIDs, and cleanup is confined to this private root.
+			// 任务 ID 已按 UUID 校验，清理范围仍需限定在任务目录内。
 			root := filepath.Join(e.store.Dir, "tasks")
 			target := filepath.Join(root, r.Run.ID)
 			if protocol.ValidID(r.Run.ID) && filepath.Dir(target) == root {
-				if err := os.RemoveAll(target); err == nil {
+				e.cacheMu.Lock()
+				err := os.RemoveAll(target)
+				e.cacheMu.Unlock()
+				if err == nil {
 					e.mu.Lock()
 					current := e.records[r.Run.ID]
 					current.Cleaned = true
@@ -184,7 +187,7 @@ func (e *Engine) reserveResult(id string, now time.Time) bool {
 	return true
 }
 
-// Zero means idle: no timer, no filesystem scan, and no network request.
+// nextFlush 返回零值表示空闲，无需启动定时器、扫描文件或发起请求。
 func (e *Engine) nextFlush(now time.Time) time.Time {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -226,7 +229,7 @@ func (e *Engine) nextFlush(now time.Time) time.Time {
 			}
 			complete = false
 			if e.transferring[id+"/"+fileID] || len(e.transferring) >= transferConcurrency {
-				continue // Worker completion wakes the scheduler; no busy polling.
+				continue // 传输完成后会唤醒调度器。
 			}
 			checkpoint := r.Transfers[fileID]
 			if checkpoint.State == "failed" {
@@ -252,7 +255,7 @@ func (e *Engine) nextFlush(now time.Time) time.Time {
 func (e *Engine) FlushLoop(ctx context.Context, client *http.Client, id state.Identity) {
 	defer e.transferWG.Wait()
 	for ctx.Err() == nil && e.ctx.Err() == nil {
-		// Coalesce notifications; changes occurring during flush remain queued.
+		// 合并已有通知，保留本轮回传期间新到的通知。
 		select {
 		case <-e.flushWake:
 		default:

@@ -9,6 +9,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func newStopCheck(int, <-chan error, bool) *stopCheck {
+	// Job 句柄已关闭时无法据此确认所有子进程均已退出。
+	return nil
+}
+
 func StartProcess(cmd *exec.Cmd) (func() error, func(), error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -24,8 +29,7 @@ func StartProcess(cmd *exec.Cmd) (func() error, func(), error) {
 		CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_NEW_PROCESS_GROUP,
 		HideWindow:    true,
 	}
-	// NT 6.1 cannot nest jobs. Only request an OS-authorized breakaway from
-	// the launcher's job, then attach our own job before resuming any code.
+	// NT 6.1 不支持嵌套 Job。只有系统允许时才能脱离启动器的 Job。
 	version := windows.RtlGetVersion()
 	if version.MajorVersion < 6 || (version.MajorVersion == 6 && version.MinorVersion < 2) {
 		var inJob uint32
@@ -58,7 +62,7 @@ func StartProcess(cmd *exec.Cmd) (func() error, func(), error) {
 	if err != nil {
 		return fail(err)
 	}
-	// Assign the suspended process before any command code can create descendants.
+	// 进程已加入 Job，此时才可恢复主线程，确保后续子进程也受约束。
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
 	if err != nil {
 		return fail(err)

@@ -9,10 +9,7 @@ import (
 
 var crashLogNames = []string{"agent-crash.log", "agent-crash.log.1", "agent-crash.log.2"}
 
-// OpenCrashLog runs only while the caller owns the instance's state lock.
-// The runtime writes directly to a duplicated file handle, even if a panic
-// unwinds ordinary logging. Rotate only nonempty reports on the next startup;
-// repeated normal starts must not discard the last crash.
+// OpenCrashLog 须在持有实例锁时调用。只轮转非空报告，避免连续正常启动覆盖最近的崩溃记录。
 func OpenCrashLog(dir string) (*os.File, error) {
 	var reportSize int64
 	for i, name := range crashLogNames {

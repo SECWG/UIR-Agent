@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func validDeploy(c protocol.Command) error {
 	return nil
 }
 
-// A deployment retains the file for later commands. It never executes or unpacks it.
+// deploy 仅保存文件供后续任务使用，不解压或执行文件。
 func (e *Engine) deploy(ctx context.Context, record *state.Record) *protocol.Result {
 	result := protocol.EmptyResult(record.Run.ID, "failed", "TOOL_TRANSFER_FAILED", "Tool file was not delivered")
 	started := protocol.Timestamp()
@@ -64,7 +65,7 @@ func (e *Engine) deploy(ctx context.Context, record *state.Record) *protocol.Res
 	command := record.Run.Command
 	directory := command.Directory
 	if directory == "" {
-		directory = filepath.Join(os.TempDir(), "wg-ir-tool-"+record.Run.ID)
+		directory = filepath.Join(os.TempDir(), "uir-tool-"+record.Run.ID)
 	}
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return fail(err)
@@ -80,9 +81,6 @@ func (e *Engine) deploy(ctx context.Context, record *state.Record) *protocol.Res
 	if rel, err := filepath.Rel(private, resolved); err == nil && (rel == "." || filepath.IsLocal(rel)) {
 		return fail(errors.New("tool directory cannot be inside agent private storage"))
 	}
-	if free, err := state.AvailableBytes(resolved); err != nil || free < uint64(command.Size)+(256<<20) {
-		return fail(errors.New("insufficient or unknown disk space"))
-	}
 	root, err := os.OpenRoot(resolved)
 	if err != nil {
 		return fail(err)
@@ -90,7 +88,7 @@ func (e *Engine) deploy(ctx context.Context, record *state.Record) *protocol.Res
 	defer root.Close()
 	file, err := root.OpenFile(command.Filename, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return fail(errors.New("cannot create tool file; existing files are not overwritten"))
+		return fail(fmt.Errorf("cannot create tool file (existing files are not overwritten): %w", err))
 	}
 	complete := false
 	defer func() {

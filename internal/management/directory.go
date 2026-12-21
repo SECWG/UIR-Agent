@@ -14,7 +14,8 @@ import (
 const remoteDirectoryLimit = 100000
 const remoteDirectoryBytes = 16 * 1024 * 1024
 
-// 与平台 SSH 浏览保持相同的数字段、大小写和原始名称排序规则。
+// compareRemoteNames 与平台 SSH 文件浏览使用相同的排序规则。
+// 逐段比较名称，数字按数值排序，文本忽略大小写。各段相同时再比较原始名称。
 func compareRemoteNames(a, b string) int {
 	left, right := strings.ToLower(a), strings.ToLower(b)
 	for len(left) > 0 && len(right) > 0 {
@@ -48,7 +49,7 @@ func namePart(s string) string {
 	return s[:n]
 }
 
-// 每条管理连接只复用最近一个目录；第一页重读，翻页最多复用 30 秒。
+// directoryCache 只缓存当前连接最近访问的目录。首页总是重新读取，翻页时最多复用 30 秒。
 type directoryCache struct {
 	mu      sync.Mutex
 	path    string

@@ -11,7 +11,8 @@ import (
 
 var localInstallationID = sync.OnceValue(func() string { return readInstallationID() })
 
-// This is a reinstall lookup hint, never a credential. Do not transmit the OS identifier.
+// InstallationKey 按平台生成安装标识，供平台结合主机名匹配重装设备。
+// 原始系统标识不外传，安装标识也不能用作身份凭据。
 func InstallationKey(server string) string {
 	return installationKeyFor(localInstallationID(), server)
 }
@@ -42,7 +43,7 @@ func installationKeyFor(machine, server string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte("UIR-Agent installation v1\x00"+runtime.GOOS+"\x00"+key+"\x00"+machine)))
 }
 
-// Linux supplies its ordered candidate paths.
+// readInstallationIDFiles 按顺序选取第一个有效的系统标识，跳过空值、未初始化或格式错误的文件。
 func readInstallationIDFiles(paths ...string) string {
 	for _, path := range paths {
 		if raw, err := os.ReadFile(path); err == nil && len(raw) <= 128 && normalizeInstallationID(string(raw)) != "" {

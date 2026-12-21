@@ -1,6 +1,5 @@
-// Package execution runs platform-authorized tasks and delivers their results.
-// Engine owns admission, cancellation, process cleanup, and transfer concurrency
-// across control reconnects. Results are persisted before publication; result
-// acknowledgments and file delivery advance separately. Losing a control channel
-// does not rerun a command or extend its original deadline.
+// Package execution 执行平台授权的任务并回传结果。
+//
+// 任务结果先持久化再发送，结果确认和文件回传各自推进。
+// 控制连接断开后，正在运行的命令仍按原时限执行，重连不会重复执行。
 package execution

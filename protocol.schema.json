@@ -1,9 +1,52 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://wg-ir.example/endpoint-agent/protocol-v1.schema.json",
+  "$id": "https://uir.example/endpoint-agent/protocol-v1.schema.json",
   "title": "UIR terminal protocol v1",
-  "description": "Task control and optional management messages. Run messages use encoded_run with a Base64 UTF-8 JSON command and a product marker; run describes decoded tasks for storage and validation only. Interactive terminal bytes use wg-ir.terminal.v1; SSH relay bytes use wg-ir.relay.v1 when hello.relay is true. Both use independent authenticated WebSockets.",
+  "$comment": "Control WebSockets carry X-Agent-Instance-Id and, when available, X-Agent-Installation-Key matching hello.installation_key. The installation hint never replaces bearer authentication. Join replies with action=already_online distinguish matchedBy=credential from matchedBy=installation; an installation-only match does not confirm that the local Agent is online.",
+  "description": "Task control and optional management messages. Run messages use encoded_run with a Base64 UTF-8 JSON command and a product marker; run describes decoded tasks for storage and validation only. Interactive terminal bytes use uir.terminal.v1; SSH relay bytes use uir.relay.v1 when hello.relay is true. Single-hop Agent bridges use uir.bridge.v1 on independent authenticated WebSockets. Binary bridge frames are kind:uint8, streamId:uint32BE, payload. Kinds: 1 OPEN, 2 READY, 3 DATA (1..32768 bytes), 4 END, 5 RESET, 6 WINDOW (positive uint32BE credit); other payloads are empty. Agent2 opens odd monotonically increasing stream IDs; at most 32 streams, initial credit 262144 bytes in each direction. The platform maps streams only to its private HTTP/1 Agent inlet. Closed streams and reconnects never replay bytes. Route keys are 32 random bytes encoded base64url. Relay-connected Agents cannot relay another hop or use detached uninstall receipts.",
   "$defs": {
+    "agent_relay_listen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "route_id", "host", "port", "key"],
+      "properties": {
+        "type": { "const": "agent_relay_listen" },
+        "route_id": { "$ref": "#/$defs/uuid" },
+        "host": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }
+      }
+    },
+    "agent_relay_close": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "route_id"],
+      "properties": {
+        "type": { "const": "agent_relay_close" },
+        "route_id": { "$ref": "#/$defs/uuid" }
+      }
+    },
+    "agent_relay_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "route_id", "status"],
+      "properties": {
+        "type": { "const": "agent_relay_status" },
+        "route_id": { "$ref": "#/$defs/uuid" },
+        "status": { "enum": ["listening", "closed", "error"] },
+        "error": {
+          "enum": [
+            "RELAY_UNAVAILABLE",
+            "RELAY_INVALID_CONFIG",
+            "RELAY_BUSY",
+            "RELAY_LISTEN_FAILED"
+          ]
+        }
+      },
+      "if": { "properties": { "status": { "const": "error" } } },
+      "then": { "required": ["error"] },
+      "else": { "not": { "required": ["error"] } }
+    },
     "connection_ready": {
       "type": "object",
       "additionalProperties": false,
@@ -40,29 +83,39 @@
         }
       }
     },
-    "shutdown_request": {
+    "process_request": {
+      "description": "Only an Agent advertising X-Agent-Restart: 1 with an instance ID accepts restart_request. Its fresh request UUID identifies the replacement instance. No executable, arguments or credentials are supplied by the request.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "id"],
       "properties": {
-        "type": { "const": "shutdown_request" },
+        "type": { "enum": ["shutdown_request", "restart_request"] },
         "id": { "$ref": "#/$defs/uuid" }
       }
     },
-    "shutdown_response": {
+    "process_response": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "id", "result"],
+      "required": ["type", "id"],
       "properties": {
-        "type": { "const": "shutdown_response" },
+        "type": { "enum": ["shutdown_response", "restart_response"] },
         "id": { "$ref": "#/$defs/uuid" },
+        "error": { "const": "AGENT_RESTART_UNAVAILABLE" },
         "result": {
           "type": "object",
           "additionalProperties": false,
           "required": ["accepted"],
           "properties": { "accepted": { "const": true } }
         }
-      }
+      },
+      "oneOf": [
+        { "required": ["result"], "not": { "required": ["error"] } },
+        {
+          "properties": { "type": { "const": "restart_response" } },
+          "required": ["error"],
+          "not": { "required": ["result"] }
+        }
+      ]
     },
     "uninstall_request": {
       "type": "object",
@@ -214,11 +267,30 @@
     },
     "host_info_request": {
       "type": "object",
+      "description": "Send scope=basic only when the control handshake includes X-Agent-Basic-Info: 1. Omitted scope requests a full host snapshot.",
       "additionalProperties": false,
       "required": ["type", "id"],
       "properties": {
         "type": { "const": "host_info_request" },
+        "scope": { "const": "basic" },
         "id": { "$ref": "#/$defs/uuid" }
+      }
+    },
+    "basicHostInformation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hostname", "os", "arch", "account", "version"],
+      "properties": {
+        "hostname": { "$ref": "#/$defs/hello/properties/hostname" },
+        "os": { "$ref": "#/$defs/hello/properties/os" },
+        "arch": { "$ref": "#/$defs/hello/properties/arch" },
+        "account": { "$ref": "#/$defs/hello/properties/user" },
+        "version": { "$ref": "#/$defs/hello/properties/version" },
+        "ips": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 45 }
+        }
       }
     },
     "host_info_response": {
@@ -229,7 +301,9 @@
         "type": { "const": "host_info_response" },
         "id": { "$ref": "#/$defs/uuid" },
         "error": { "type": "string", "pattern": "^[A-Z_]{1,64}$" },
-        "result": { "$ref": "#/$defs/hostInformation" }
+        "result": {
+          "oneOf": [{ "$ref": "#/$defs/hostInformation" }, { "$ref": "#/$defs/basicHostInformation" }]
+        }
       },
       "oneOf": [
         { "required": ["error"], "not": { "required": ["result"] } },
@@ -449,6 +523,7 @@
         "uninstall": { "type": "boolean" },
         "shutdown": { "type": "boolean" },
         "relay": { "type": "boolean" },
+        "agent_relay": { "type": "boolean" },
         "type": {
           "const": "hello"
         },
@@ -493,7 +568,7 @@
       "description": "Wire task. Decode command_b64 as canonical Base64, then UTF-8 JSON, and validate the reconstructed task against run. Never accept a plaintext command on the control channel.",
       "properties": {
         "type": { "const": "run" },
-        "product": { "const": "WG-IR-Platform" },
+        "product": { "const": "UIR-Platform" },
         "task_id": { "$ref": "#/$defs/uuid" },
         "command_b64": {
           "type": "string",
@@ -781,6 +856,8 @@
             "accepted",
             "running",
             "stopping",
+            "stopped_after_timeout",
+            "stopped_after_cancel",
             "transferring",
             "not_found"
           ]
@@ -1049,6 +1126,9 @@
         },
         "reconciled": {
           "type": "boolean"
+        },
+        "check_stop": {
+          "const": true
         }
       },
       "required": ["type", "task_id"],
@@ -1108,13 +1188,16 @@
     }
   },
   "oneOf": [
+    { "$ref": "#/$defs/agent_relay_listen" },
+    { "$ref": "#/$defs/agent_relay_close" },
+    { "$ref": "#/$defs/agent_relay_status" },
     { "$ref": "#/$defs/connection_ready" },
     { "$ref": "#/$defs/relay_open" },
     { "$ref": "#/$defs/relay_error" },
     { "$ref": "#/$defs/uninstall_request" },
     { "$ref": "#/$defs/uninstall_response" },
-    { "$ref": "#/$defs/shutdown_request" },
-    { "$ref": "#/$defs/shutdown_response" },
+    { "$ref": "#/$defs/process_request" },
+    { "$ref": "#/$defs/process_response" },
     { "$ref": "#/$defs/host_info_request" },
     { "$ref": "#/$defs/host_info_response" },
     { "$ref": "#/$defs/fs_request" },

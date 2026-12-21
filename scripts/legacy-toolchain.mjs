@@ -12,17 +12,17 @@ import {
 } from "node:fs/promises";
 import { dirname, join, resolve, relative, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const legacyToolchain = {
-  version: "go1.27.4",
+  version: "go1.27.5",
   upstream: "https://github.com/XTLS/go-win7/tree/dda9e23",
   patchSha256:
     "98f2fce830337c07d19786c1b872cfa6d725de333e7bafd5ce3009345514a236",
 };
 
-// Patch a PRIVATE copy of the matching official SDK. Only the linker has tool
-// source changes; runtime/stdlib sources are rebuilt by go build automatically.
-// Never mutate the global SDK, go.mod, or the standard release build.
+// 兼容补丁只应用到指定版本的 SDK 副本，避免影响全局工具链和标准版构建。
+// 运行时和标准库由 go build 自动重编译，链接器需单独构建。
 export async function prepareLegacyToolchain(root) {
   const patch = resolve(
     dirname(fileURLToPath(import.meta.url)),
@@ -59,7 +59,7 @@ export async function prepareLegacyToolchain(root) {
     )
       return { go, env, stamp };
   } catch {
-    /* Prepare a new, complete SDK below. */
+    /* 缓存标记不可读时重新准备完整的工具链。 */
   }
   const bootstrapEnv = { ...process.env, GOTOOLCHAIN: legacyToolchain.version };
   delete bootstrapEnv.GOROOT;
@@ -83,15 +83,13 @@ export async function prepareLegacyToolchain(root) {
     );
     await cp(source, stage, { recursive: true });
     const options = { cwd: stage, stdio: "inherit", windowsHide: true };
-    // Apply against the SDK directory, not the enclosing Agent repository.
+    // 补丁路径相对于 SDK 副本，避免 Git 按外层仓库解析路径。
     const patchOptions = {
       ...options,
       env: { ...process.env, GIT_CEILING_DIRECTORIES: cache },
     };
     execFileSync("git", ["apply", "--check", patch], patchOptions);
     execFileSync("git", ["apply", patch], patchOptions);
-    // The copied compiler/go driver are unchanged by this patch. Rebuild the
-    // patched linker before building any endpoint executable.
     execFileSync(
       join(stage, "bin", `go${exe}`),
       ["build", "-a", "-o", join(stage, `uir-patched-link${exe}`), "cmd/link"],
@@ -107,13 +105,20 @@ export async function prepareLegacyToolchain(root) {
       host.replace("-", "_"),
       `link${exe}`,
     );
-    // Toolchain modules are read-only in Go's module cache; cp preserves that
-    // mode on Windows. Only our private copy is made writable.
+    // Windows 复制时会保留模块缓存的只读属性，只解除副本中链接器的只读限制。
     await chmod(linker, 0o755);
-    await copyFile(join(stage, `uir-patched-link${exe}`), linker);
+    // go build 退出后，Windows 可能仍会短暂占用链接器。
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await copyFile(join(stage, `uir-patched-link${exe}`), linker);
+        break;
+      } catch (error) {
+        if (error.code !== "EBUSY" || attempt >= 10) throw error;
+        await delay(200);
+      }
+    }
     await rm(join(stage, `uir-patched-link${exe}`));
-    // Windows may briefly retain the just-built linker directory. Copying the
-    // completed SDK avoids renaming a directory still held by the build tools.
+    // 构建工具可能仍占用目录，复制完整的 SDK 可避免重命名失败。
     const destinationChild = relative(cache, destination);
     if (
       !destinationChild.startsWith(`${legacyToolchain.version}-`) ||

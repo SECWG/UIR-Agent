@@ -20,7 +20,7 @@ type winPTYTerminal struct {
 	console         uintptr
 	input, output   *os.File
 	helper, process windows.Handle
-	mu              sync.Mutex // Serialize native resize/free; file I/O has independent lifetime.
+	mu              sync.Mutex // 串行调整窗口和释放资源，文件读写独立进行。
 	closed          bool
 }
 
@@ -76,8 +76,7 @@ func openWinPTY(path, command, home string, env []string, cols, rows int) (windo
 	environment := append([]string(nil), env...)
 	sort.Slice(environment, func(i, j int) bool { return strings.ToUpper(environment[i]) < strings.ToUpper(environment[j]) })
 	block := utf16.Encode([]rune(strings.Join(environment, "\x00") + "\x00\x00"))
-	// AUTO_SHUTDOWN | EXIT_AFTER_SHUTDOWN closes output and the hidden console
-	// when the shell exits, including processes still attached to that console.
+	// AUTO_SHUTDOWN 和 EXIT_AFTER_SHUTDOWN 使 Shell 退出时一并关闭输出和控制台，结束仍附着其上的进程。
 	spawn := api.call("winpty_spawn_config_new", 3, uintptr(unsafe.Pointer(application)), uintptr(unsafe.Pointer(line)),
 		uintptr(unsafe.Pointer(directory)), uintptr(unsafe.Pointer(&block[0])), uintptr(unsafe.Pointer(&native)))
 	runtime.KeepAlive(block)

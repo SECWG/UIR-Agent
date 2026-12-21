@@ -3,7 +3,6 @@ package state
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -43,8 +42,8 @@ func ParseServer(server string) (*url.URL, error) {
 	return u, nil
 }
 
-// Protocol is a transport choice, not the namespace for a device's saved identity.
-// Omitted ports still mean 80 for HTTP and 443 for HTTPS.
+// ServerKey 按主机和有效端口区分设备身份。同一端口切换协议仍可复用身份。
+// 省略端口时，HTTP 和 HTTPS 分别使用 80 和 443。
 func ServerKey(server string) (string, error) {
 	u, err := ParseServer(server)
 	if err != nil {
@@ -81,15 +80,18 @@ func directoryDigest(value string) string {
 	return fmt.Sprintf("%x", sum[:8])
 }
 
-// Keep old physical directories in place, including their task history and locks.
-// Never silently choose between two already-enrolled identities for the same address.
-func DefaultDataDir(cacheRoot, server string) (string, error) {
+// defaultDataDir 兼容只有任务库的旧目录。沿用原路径，避免破坏已有进程的锁和任务文件引用。
+func defaultDataDir(cacheRoot, server, preferred string) (string, error) {
 	key, err := ServerKey(server)
 	if err != nil {
 		return "", err
 	}
-	root := filepath.Join(cacheRoot, "wg-ir-agent")
+	root := filepath.Join(cacheRoot, "uir-agent")
 	name := directoryDigest(key)
+	fallback := preferred
+	if fallback == "" {
+		fallback = filepath.Join(root, name)
+	}
 	known := map[string]bool{name: true, directoryDigest(strings.TrimRight(server, "/")): true}
 	host, port, _ := net.SplitHostPort(key)
 	for _, scheme := range []string{"http", "https"} {
@@ -104,7 +106,7 @@ func DefaultDataDir(cacheRoot, server string) (string, error) {
 	}
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return filepath.Join(root, name), nil
+		return fallback, nil
 	}
 	if err != nil {
 		return "", err
@@ -124,15 +126,27 @@ func DefaultDataDir(cacheRoot, server string) (string, error) {
 		}
 		match := known[entry.Name()]
 		if !match {
-			info, statErr := os.Lstat(filepath.Join(path, "identity.json"))
-			if statErr == nil && info.Mode().IsRegular() && info.Size() <= 8192 {
-				raw, readErr := os.ReadFile(filepath.Join(path, "identity.json"))
-				var id Identity
-				match = readErr == nil && json.Unmarshal(raw, &id) == nil && SameServer(id.Server, server)
+			id, readErr := readIdentityFile(filepath.Join(path, "identity.json"))
+			match = readErr == nil && SameServer(id.Server, server)
+		} else if preferred != "" {
+			// 空目录没有需要保留的身份或待处理任务。
+			files, err := os.ReadDir(path)
+			if err != nil {
+				return "", err
 			}
+			match = len(files) != 0
 		}
 		if match {
 			candidates = append(candidates, path)
+		}
+	}
+	if preferred != "" && len(candidates) != 0 {
+		id, err := directoryIdentity(preferred)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("cannot identify the default Agent directory; choose the original --data-dir: %w", err)
+		}
+		if err == nil && SameServer(id.Server, server) {
+			candidates = append(candidates, preferred)
 		}
 	}
 	if len(candidates) > 1 {
@@ -141,5 +155,26 @@ func DefaultDataDir(cacheRoot, server string) (string, error) {
 	if len(candidates) == 1 {
 		return candidates[0], nil
 	}
-	return filepath.Join(root, name), nil
+	return fallback, nil
+}
+
+func directoryIdentity(dir string) (Identity, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return Identity{}, err
+	}
+	if !info.IsDir() {
+		return Identity{}, errors.New("expected a real Agent data directory")
+	}
+	id, err := readIdentityFile(filepath.Join(dir, "identity.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		id, err = readDatabaseIdentity(dir)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		id, err = readIdentityFile(filepath.Join(dir, "recovery.pending.json"))
+	}
+	if err == nil {
+		err = validateIdentity(id, id.Server)
+	}
+	return id, err
 }

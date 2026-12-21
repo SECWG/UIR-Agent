@@ -8,8 +8,8 @@ import (
 
 const processStopTimeout = 5 * time.Second
 
-// A successful signal is not proof of exit. Keep Wait in its own goroutine so
-// an uninterruptible process cannot hold cancellation or Agent shutdown forever.
+// waitProcess 在独立协程中等待进程退出，避免 Wait 阻塞取消或关闭流程。
+// 仅凭信号发送成功无法确认进程已经退出。
 func waitProcess(ctx context.Context, done <-chan error, stop func() error, timeout time.Duration) (waitErr, stopErr error, exited bool) {
 	select {
 	case err := <-done:

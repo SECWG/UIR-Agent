@@ -1,11 +1,11 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-# 使用本机 PowerShell 随附模块，避免继承其他版本的 PSModulePath。
+# 从当前 PowerShell 的安装目录加载模块，避免继承其他版本的 PSModulePath。
 if ($PSVersionTable.PSVersion.Major -ge 3) {
   Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility') -ErrorAction Stop
   Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Management') -ErrorAction Stop
 }
-# Windows 7 ships with PowerShell 2.0; keep its JSON fallback local to this helper.
+# Windows 7 自带的 PowerShell 2.0 缺少 JSON 命令，改用系统自带的序列化器。
 $legacyJson = $null
 if ($PSVersionTable.PSVersion.Major -lt 3) {
   Add-Type -AssemblyName System.Web.Extensions
@@ -22,11 +22,11 @@ function Write-Json($value) {
 [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
 $plan = Read-Json ([Console]::ReadLine())
 $parentProcess = [Diagnostics.Process]::GetProcessById([int]$plan.pid)
-# 提前取得句柄，后续不会因 PID 重用而等待或操作其他进程。
+# 先取得进程句柄，避免 PID 复用后误操作其他进程。
 [void]$parentProcess.Handle
 $scriptPath = $MyInvocation.MyCommand.Path
 $cleanupDirectory = Split-Path -Parent $scriptPath
-# Validate the receipt transport before the Agent removes its local identity.
+# 删除本地身份前先确认能创建用于回传卸载结果的 WinHTTP 客户端。
 $probe = New-Object -ComObject WinHttp.WinHttpRequest.5.1
 [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($probe)
 [Console]::Out.WriteLine('READY')
@@ -62,7 +62,7 @@ try {
 }
 finally { $parentProcess.Dispose() }
 
-# 只删除本次创建的脚本和空目录；不清理程序所在目录。
+# 只删除本次创建的脚本和空目录，保留程序所在目录。
 try { Remove-Item -LiteralPath $scriptPath -Force } catch { $remaining.Add($scriptPath) }
 try { Remove-Item -LiteralPath $cleanupDirectory } catch { $remaining.Add($cleanupDirectory) }
 $status = if ($remaining.Count -eq 0) { 'completed' } else { 'partial' }

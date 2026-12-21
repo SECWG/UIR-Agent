@@ -48,7 +48,7 @@ func prepareUninstallCleanup(plan uninstallPlan) (func(uninstallResult) error, f
 			plan.Proxy = proxy.String()
 		}
 	}
-	dir, err := os.MkdirTemp("", "wg-ir-uninstall-")
+	dir, err := os.MkdirTemp("", "uir-uninstall-")
 	if err != nil {
 		return nil, nil, errors.New("UNINSTALL_HELPER_UNAVAILABLE")
 	}
@@ -88,7 +88,7 @@ func prepareUninstallCleanup(plan uninstallPlan) (func(uninstallResult) error, f
 		stdout.Close()
 		cleanup()
 	}
-	// 一次性回执凭据只通过管道传入，不写入文件或命令行。
+	// 一次性回执凭据仅通过管道传入，不写入文件或命令行。
 	if json.NewEncoder(stdin).Encode(struct {
 		uninstallPlan
 		UserAgent string `json:"userAgent"`
@@ -119,7 +119,7 @@ func prepareUninstallCleanup(plan uninstallPlan) (func(uninstallResult) error, f
 			abort()
 			return errors.New("UNINSTALL_HELPER_UNAVAILABLE")
 		}
-		// 清理进程已持有本进程句柄，等待入口退出后删除当前 EXE 并回传结果。
+		// 清理进程已持有本进程句柄，等待进程退出后删除程序并回传结果。
 		return cmd.Process.Release()
 	}, abort, nil
 }

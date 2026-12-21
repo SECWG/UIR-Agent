@@ -19,8 +19,7 @@ func openBackgroundLogs(dir string) (*backgroundLogs, error) {
 		output.Close()
 		return nil, err
 	}
-	// SetCrashOutput duplicates the handle. It does not depend on stderr, a
-	// forwarding goroutine, or the lifetime of the launcher that already exited.
+	// SetCrashOutput 会复制文件句柄，启动器退出或标准错误流关闭后仍可写入崩溃报告。
 	err = debug.SetCrashOutput(crash, debug.CrashOptions{})
 	crash.Close()
 	if err != nil {
@@ -30,9 +29,8 @@ func openBackgroundLogs(dir string) (*backgroundLogs, error) {
 	return &backgroundLogs{output: output}, nil
 }
 
-// Close is for normal return only. Disabling crash output from a panic-unwind
-// defer would lose the stack trace, which the runtime prints after defers run.
-// Release the duplicate handle before uninstall removes files on Windows.
+// Close 在正常返回时释放两个日志句柄，确保 Windows 上能删除日志文件。
+// panic 的堆栈在 defer 执行完后才输出，提前关闭会丢失报告。
 func (l *backgroundLogs) Close() error {
 	return errors.Join(debug.SetCrashOutput(nil, debug.CrashOptions{}), l.output.Close())
 }

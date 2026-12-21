@@ -1,5 +1,3 @@
-// Package diagnostics manages bounded runtime logs and crash reports. The command
-// entry point opens these only for an admitted background instance and closes them
-// before normal exit or uninstall. Panic unwinding preserves the runtime's crash
-// output handle until its final report has been written.
+// Package diagnostics 管理后台实例的运行日志和崩溃报告。
+// 实例接入后才打开日志，正常退出或卸载前关闭。发生 panic 时保留运行时的崩溃输出句柄。
 package diagnostics

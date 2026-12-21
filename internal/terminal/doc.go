@@ -1,5 +1,3 @@
-// Package terminal adapts interactive shells to Unix PTYs and Windows ConPTY or
-// WinPTY. Platform-specific implementations use build constraints; embedded WinPTY
-// components and their licenses stay alongside the adapter that releases them.
-// The caller owns terminal lifetime and must close each opened Process.
+// Package terminal 对接 Unix PTY 和 Windows 的 ConPTY、WinPTY。
+// 调用方负责关闭每个已打开的 Process，释放关联的终端资源。
 package terminal

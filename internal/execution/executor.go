@@ -2,15 +2,13 @@ package execution
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/SECWG/UIR-Agent/internal/protocol"
 	"github.com/SECWG/UIR-Agent/internal/state"
@@ -24,18 +22,18 @@ func command(run protocol.Run, work string) (*exec.Cmd, error) {
 	switch c.Shell {
 	case "powershell", "pwsh":
 		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-		// Suppress module-autoload progress before New-Object initializes the encoding.
+		// 在 New-Object 初始化编码前关闭模块自动加载的进度提示。
 		content := "$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $OutputEncoding = [Console]::OutputEncoding; & {\n" +
 			c.Content + "\n}"
 		for _, a := range c.Args {
 			content += " " + quote(a)
 		}
-		encoded := utf16.Encode([]rune(content))
-		raw := make([]byte, len(encoded)*2)
-		for i, v := range encoded {
-			binary.LittleEndian.PutUint16(raw[i*2:], v)
+		// Windows PowerShell 5.1 需要 UTF-8 BOM 才能识别脚本编码。通过文件执行可避开命令行长度限制。
+		path := filepath.Join(work, "command.ps1")
+		if err := os.WriteFile(path, append([]byte{0xef, 0xbb, 0xbf}, []byte(content)...), 0600); err != nil {
+			return nil, err
 		}
-		return exec.Command(c.Shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(raw)), nil
+		return exec.Command(c.Shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path), nil
 	case "cmd":
 		if len(c.Args) > 0 {
 			return nil, errors.New("cmd script arguments are not supported; use exec or PowerShell")
@@ -59,11 +57,12 @@ func (e *Engine) execute(ctx context.Context, record *state.Record) {
 	result := protocol.EmptyResult(run.ID, "failed", "EXECUTION_FAILED", "Command could not be started")
 	result.Finished = nil
 	files := map[string]string{}
+	var check *stopCheck
 	defer func() {
 		if result.State == "unknown" {
 			result.Finished, result.ExitCode = nil, nil
 		}
-		// Preparation and process-start failures also need their actual completion time.
+		// 准备阶段或进程启动失败时也要记录实际结束时间。
 		if result.Finished == nil && result.State != "unknown" {
 			finished := protocol.Timestamp()
 			result.Finished = &finished
@@ -85,9 +84,11 @@ func (e *Engine) execute(ctx context.Context, record *state.Record) {
 		record.Result = result
 		record.Files = files
 		record.Phase = "transferring"
-		e.active = ""
-		e.cancel = nil
 		if e.save(record) == nil {
+			delete(e.active, run.ID)
+			if check != nil && result.State == "unknown" && result.Error.Code == "STOP_UNCONFIRMED" {
+				e.stopChecks[run.ID] = check
+			}
 			e.emitResult(record)
 			e.wakeFlush()
 		}
@@ -99,7 +100,7 @@ func (e *Engine) execute(ctx context.Context, record *state.Record) {
 	taskDir := filepath.Join(e.store.Dir, "tasks", run.ID)
 	work := filepath.Join(taskDir, "work")
 	if err := os.MkdirAll(work, 0700); err != nil {
-		result.Error.Message = "Cannot create task workspace"
+		result.Error.Message = fmt.Sprintf("Cannot create task workspace: %v", err)
 		return
 	}
 	if run.Command.Kind == "deploy" {
@@ -112,11 +113,13 @@ func (e *Engine) execute(ctx context.Context, record *state.Record) {
 	}
 	stdout, err := os.OpenFile(filepath.Join(taskDir, "stdout.bin"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
+		result.Error.Message = fmt.Sprintf("Cannot create stdout file: %v", err)
 		return
 	}
 	defer stdout.Close()
 	stderr, err := os.OpenFile(filepath.Join(taskDir, "stderr.bin"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
+		result.Error.Message = fmt.Sprintf("Cannot create stderr file: %v", err)
 		return
 	}
 	defer stderr.Close()
@@ -138,7 +141,7 @@ func (e *Engine) execute(ctx context.Context, record *state.Record) {
 	cmd.Env = []string{}
 	for _, v := range os.Environ() {
 		k, _, _ := strings.Cut(v, "=")
-		if !strings.HasPrefix(strings.ToUpper(k), "WG_IR_") {
+		if !strings.HasPrefix(strings.ToUpper(k), "UIR_") {
 			cmd.Env = append(cmd.Env, v)
 		}
 	}
@@ -167,16 +170,25 @@ func (e *Engine) execute(ctx context.Context, record *state.Record) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	err, stopErr, exited := waitProcess(ctx, done, kill, processStopTimeout)
+	if exited {
+		// 即使 Shell 收到终止信号，其他用户拥有的子进程仍可能存活。
+		stopErr = errors.Join(stopErr, kill())
+	}
+	if stopErr != nil && ctx.Err() != nil {
+		var lateWait <-chan error
+		if !exited {
+			lateWait = done
+		}
+		check = newStopCheck(cmd.Process.Pid, lateWait, errors.Is(ctx.Err(), context.DeadlineExceeded))
+	}
 	if !exited {
 		result.State = "unknown"
 		result.Error = &protocol.Fault{Code: "STOP_UNCONFIRMED", Message: stopErr.Error()}
-		// Wait may still own the output writers. Do not snapshot mutable output or
-		// report a completion time; deferred Close stops further file writes.
+		// Wait 可能仍在写入输出。此时不读取快照或填写结束时间，由延迟执行的 Close 阻止后续写入。
 		result.Output.Stdout.Complete = false
 		result.Output.Stderr.Complete = false
 		return
 	}
-	stopErr = errors.Join(stopErr, kill()) // Terminate descendants which outlive the primary process.
 	finished := protocol.Timestamp()
 	result.Finished = &finished
 	result.Error = nil
@@ -202,13 +214,14 @@ func (e *Engine) execute(ctx context.Context, record *state.Record) {
 		result.Error = &protocol.Fault{Code: "STOP_UNCONFIRMED", Message: stopErr.Error()}
 	}
 	if err = stdout.Sync(); err != nil {
-		out.err = err
+		out.err = errors.Join(out.err, err)
 	}
 	if err = stderr.Sync(); err != nil {
-		errOut.err = err
+		errOut.err = errors.Join(errOut.err, err)
 	}
-	stdout.Close()
-	stderr.Close()
+	out.err = errors.Join(out.err, stdout.Close())
+	errOut.err = errors.Join(errOut.err, stderr.Close())
+	setOutputWriteError(result, errors.Join(out.err, errOut.err))
 	result.Output.Stdout = e.output(stdout.Name(), out, files)
 	result.Output.Stderr = e.output(stderr.Name(), errOut, files)
 }

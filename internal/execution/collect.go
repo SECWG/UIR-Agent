@@ -94,7 +94,7 @@ func captureContextLimit(ctx context.Context, work, taskDir, name string, remain
 	return ref, target, nil
 }
 
-// Collection is an explicit read operation. Shell output never becomes a collected file.
+// collect 只读取明确指定的文件，命令输出与采集文件分开处理。
 func (e *Engine) collect(ctx context.Context, record *state.Record, taskDir string, files map[string]string) *protocol.Result {
 	result := protocol.EmptyResult(record.Run.ID, "completed", "", "")
 	result.Error = nil
@@ -131,7 +131,7 @@ func (e *Engine) collect(ctx context.Context, record *state.Record, taskDir stri
 			if err == nil && (rel == "." || !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." && !filepath.IsAbs(rel)) {
 				return protocol.File{}, "", errors.New("agent private storage cannot be collected")
 			}
-			size, err := e.store.CacheBytes()
+			size, err := e.cacheBytes()
 			if err != nil || size > maxCache-maxFile {
 				return protocol.File{}, "", errors.New("COLLECTION_CACHE_FULL")
 			}

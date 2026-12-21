@@ -1,8 +1,13 @@
 package state
 
 import (
+	"os"
+
 	"golang.org/x/sys/windows"
 )
+
+// ownedByCurrentUser 在 Windows 上始终返回 false，避免卸载时整目录删除平台缓存。
+func ownedByCurrentUser(os.FileInfo) bool { return false }
 
 func ProtectDirectory(path string) error {
 	t := windows.GetCurrentProcessToken()

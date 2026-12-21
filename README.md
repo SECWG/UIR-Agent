@@ -17,6 +17,9 @@
   <a href="#快速使用">
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square" alt="Windows / Linux / macOS" />
   </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-Apache%202.0-27679B?style=flat-square" alt="Apache-2.0" />
+  </a>
 </p>
 
 ## 简介
@@ -27,9 +30,10 @@ UIR 应急响应平台的配套终端程序，支持 Windows、Linux 和 macOS�
 
 - 执行平台下发的命令，回传输出和执行结果。
 - 采集、上传和下载文件，支持远程目录浏览。
-- 查看主机基本信息，使用交互终端。
-- 提供 SSH 中转，连接可达的内网设备。
-- 后台运行、断线重连，通过平台退出或卸载。
+- 连接时上报主机名、系统、架构、运行账号、Agent 版本和最多 64 个本机 IP。可从设备列表按需刷新这些信息，无需重连或访问第三方 IP 查询服务。
+- 在设备管理中按需查看硬件和网络接口信息，使用交互终端。
+- 提供 SSH 中转和单层 Agent 正向、反向中继，连接内网设备。
+- 后台运行、断线重连，通过平台重启、退出或卸载。
 
 ## 快速使用
 

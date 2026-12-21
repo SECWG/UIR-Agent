@@ -24,6 +24,31 @@ type terminalMessage struct {
 	Bytes int    `json:"bytes"`
 }
 
+// openTerminal 在旧 PTY 关闭期间只保留最新请求。
+// 建立数据连接时，平台会再次校验会话 ID，通过后才启动终端。
+func (m *Session) openTerminal(id string) {
+	m.mu.Lock()
+	busy := m.terminalID != ""
+	m.terminalID = id
+	m.mu.Unlock()
+	if busy {
+		return
+	}
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		for id != "" {
+			_ = m.serveTerminal(id)
+			m.mu.Lock()
+			if m.terminalID == id || m.ctx.Err() != nil {
+				m.terminalID = ""
+			}
+			id = m.terminalID
+			m.mu.Unlock()
+		}
+	}()
+}
+
 func (m *Session) serveTerminal(id string) error {
 	ctx, cancel := context.WithCancel(m.ctx)
 	defer cancel()
@@ -31,14 +56,14 @@ func (m *Session) serveTerminal(id string) error {
 	c, _, err := websocket.Dial(dial, strings.Replace(m.id.Server, "http", "ws", 1)+"/v1/agent/terminal/"+id, &websocket.DialOptions{
 		HTTPClient:   m.client,
 		HTTPHeader:   http.Header{"Authorization": {"Bearer " + m.id.Credential}, "X-Device-Id": {m.id.DeviceID}},
-		Subprotocols: []string{"wg-ir.terminal.v1"},
+		Subprotocols: []string{"uir.terminal.v1"},
 	})
 	stop()
 	if err != nil {
 		return err
 	}
 	defer c.CloseNow()
-	if c.Subprotocol() != "wg-ir.terminal.v1" {
+	if c.Subprotocol() != "uir.terminal.v1" {
 		return errors.New("unsupported terminal protocol")
 	}
 	if !terminal.Available() {
@@ -71,7 +96,7 @@ func (m *Session) serveTerminal(id string) error {
 	if err = c.Write(ctx, websocket.MessageText, []byte(`{"type":"ready"}`)); err != nil {
 		return err
 	}
-	// 独立数据连接按浏览器实际消费量限流，避免输出淹没控制、取消及文件回传。
+	// 按浏览器实际读取量限制终端输出，避免挤占控制消息和文件回传的带宽。
 	credit := make(chan struct{}, 1)
 	var consumed atomic.Int64
 	input := make(chan string, 8)

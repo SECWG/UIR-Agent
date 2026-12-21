@@ -14,14 +14,13 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// Store holds the exclusive task database and its private cache directory.
+// Store 管理独占打开的任务库及其私有缓存目录。
 type Store struct {
 	db  *bolt.DB
 	Dir string
 }
 
-// Record is the durable task state. A final Result is not rewritten by ACKs,
-// transfer progress, or reconciliation; those update the surrounding record.
+// Record 保存任务状态。最终结果写入后保持不变，平台确认、传输进度和人工核查只更新相应的状态字段。
 type Record struct {
 	Run        protocol.Run
 	Hash       string
@@ -36,7 +35,7 @@ type Record struct {
 	Transfers  map[string]TransferCheckpoint
 }
 
-// TransferCheckpoint persists retry/failure state, not every byte notification.
+// TransferCheckpoint 只持久化重试和失败状态，避免每次进度变化都写入数据库。
 type TransferCheckpoint struct {
 	protocol.Transfer
 	Attempts uint
@@ -49,6 +48,7 @@ func PrepareDirectory(dir string) error {
 				if entry.Name() != "identity.json" &&
 					entry.Name() != "identity.lock" &&
 					entry.Name() != "recovery.pending.json" &&
+					entry.Name() != ManagedDirMarker &&
 					!strings.HasPrefix(entry.Name(), ".identity-") {
 					return errors.New("choose an empty, dedicated agent data directory")
 				}
@@ -68,7 +68,7 @@ func PrepareDirectory(dir string) error {
 	return ProtectDirectory(dir)
 }
 
-// OpenStore locks a dedicated private directory until Close is called.
+// OpenStore 打开并独占任务库，直到调用 Close 释放锁。
 func OpenStore(dir string) (*Store, error) {
 	if err := PrepareDirectory(dir); err != nil {
 		return nil, err
@@ -120,8 +120,7 @@ func saveRecord(tx *bolt.Tx, r *Record) error {
 		if !r.Ack || r.Result == nil || r.Unresolved() {
 			return errors.New("cannot archive an unconfirmed task")
 		}
-		// Retain the request digest and exact result for durable deduplication.
-		// Commands and transfer bookkeeping are no longer needed after ACK.
+		// 平台确认后保留去重所需的请求摘要和原始结果，释放命令内容与传输明细。
 		value.Run = protocol.Run{ID: r.Run.ID}
 		value.Phase = ""
 		value.Files, value.Uploaded, value.Transfers = nil, nil, nil
@@ -171,8 +170,7 @@ func (s *Store) PendingRecords() ([]*Record, error) {
 		if err != nil {
 			return err
 		}
-		// Separate already-confirmed records in one transaction on upgrade.
-		// Do not rewrite the bucket while its cursor is being traversed.
+		// 遍历结束后再在同一事务内迁移已确认记录，避免游标遍历时改写当前 bucket。
 		for _, r := range archived {
 			if err := saveRecord(tx, r); err != nil {
 				return err
@@ -185,8 +183,7 @@ func (s *Store) PendingRecords() ([]*Record, error) {
 
 func (s *Store) CacheBytes() (int64, error) {
 	var size int64
-	// Database allocation includes confirmed history and reusable pages. Only
-	// outstanding records and task files consume the result-cache budget.
+	// 数据库文件还包含已确认历史和可复用的页。缓存用量只统计待处理记录和任务文件。
 	err := s.db.View(func(tx *bolt.Tx) error {
 		return tx.Bucket([]byte("tasks")).ForEach(func(k, v []byte) error {
 			size += int64(len(k) + len(v))
@@ -198,7 +195,7 @@ func (s *Store) CacheBytes() (int64, error) {
 	}
 	root := filepath.Join(s.Dir, "tasks")
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		// Confirmed tasks can be removed while admission or collection scans the cache.
+		// 扫描缓存期间，已确认任务的文件可能已被并发清理。
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}

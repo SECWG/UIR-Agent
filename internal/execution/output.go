@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +18,15 @@ type boundedWriter struct {
 	size      int64
 	truncated bool
 	err       error
+}
+
+// setOutputWriteError 记录输出写入失败，即使进程正常退出也不能忽略。
+// 若任务已取消或结果未知，保留原状态。
+func setOutputWriteError(result *protocol.Result, err error) {
+	if err != nil && (result.State == "completed" || result.State == "failed") {
+		result.State = "failed"
+		result.Error = &protocol.Fault{Code: "OUTPUT_WRITE_FAILED", Message: fmt.Sprintf("Cannot save command output: %v", err)}
+	}
 }
 
 func (w *boundedWriter) Write(p []byte) (int, error) {

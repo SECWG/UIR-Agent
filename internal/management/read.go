@@ -7,9 +7,7 @@ import (
 	"time"
 )
 
-// Slots belong to the Engine, not a control connection. A blocked OS read keeps
-// its slot until it really ends, while its response waiter can time out or leave
-// with the session. Reconnecting must not create another set of blocked workers.
+// read 在超时或断线时停止等待响应。系统调用可能无法取消，须等它实际返回后才释放读取名额。
 func (m *Session) read(id, kind string, timeout time.Duration, limit int, timeoutCode, invalidCode string, read func(context.Context) (any, error)) error {
 	if err := m.ctx.Err(); err != nil {
 		return err
@@ -40,7 +38,7 @@ func (m *Session) read(id, kind string, timeout time.Duration, limit int, timeou
 		case <-ctx.Done():
 		}
 		if m.ctx.Err() != nil {
-			return // Late results belong to the old session and must be discarded.
+			return // 丢弃属于旧会话的迟到结果。
 		}
 		if ctx.Err() != nil {
 			result.err = errors.New(timeoutCode)

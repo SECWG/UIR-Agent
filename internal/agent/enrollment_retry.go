@@ -18,7 +18,7 @@ func retryableEnrollment(err error) bool {
 	}
 	var failure *joinFailure
 	if errors.As(err, &failure) {
-		return failure.status >= 500 || failure.status == 408 || failure.status == 429 || failure.code == "AGENT_UNINSTALL_PENDING" || failure.code == "AGENT_CONNECTING"
+		return failure.status >= 500 || failure.status == 408 || failure.status == 429 || failure.code == "AGENT_UNINSTALL_PENDING" || failure.code == "AGENT_CONNECTING" || failure.code == "AGENT_CONNECTION_RELEASING"
 	}
 	var network net.Error
 	return errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
@@ -39,8 +39,11 @@ func prepareStartWithRetry(ctx context.Context, client *http.Client, o Options, 
 	delay := time.Second
 	for {
 		id, store, admissionPending, err := prepareStart(ctx, client, o, server)
-		if err == nil || !retryableEnrollment(err) || ctx.Err() != nil {
+		if err == nil || !retryableEnrollment(err) {
 			return id, store, admissionPending, err
+		}
+		if cause := context.Cause(ctx); cause != nil {
+			return id, nil, false, cause
 		}
 		log.Printf("enrollment temporarily unavailable (%v); retry in %s with the same device identity", err, delay)
 		if err = waitEnrollmentRetry(ctx, delay); err != nil {
@@ -50,7 +53,7 @@ func prepareStartWithRetry(ctx context.Context, client *http.Client, o Options, 
 	}
 }
 
-// A failed conversation admission must not hold the device's control connection offline.
+// retryAdmission 在后台重试关联调查会话，避免阻塞设备的控制连接。
 func retryAdmission(ctx context.Context, client *http.Client, id state.Identity, code, instanceID string) {
 	delay := time.Second
 	for waitEnrollmentRetry(ctx, delay) == nil {

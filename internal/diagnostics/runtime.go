@@ -8,12 +8,14 @@ import (
 	"sync"
 )
 
-const runtimeLogLimit = 5 << 20
+const (
+	runtimeLogLimit      = 15 << 20
+	legacyRuntimeLogName = "agent.log.2"
+)
 
-var runtimeLogNames = []string{"agent.log", "agent.log.1", "agent.log.2"}
+var runtimeLogNames = []string{"agent.log", "agent.log.1"}
 
-// RuntimeLog is opened only by the process holding the existing state lock.
-// Keep a small, bounded diagnostic history; identity and task data stay separate.
+// RuntimeLog 由持有实例锁的进程写入，按容量轮转，与身份和任务数据分开保存。
 type RuntimeLog struct {
 	mu    sync.Mutex
 	dir   string
@@ -23,6 +25,7 @@ type RuntimeLog struct {
 }
 
 func OpenRuntimeLog(dir string) (*RuntimeLog, error) {
+	var hasPrevious bool
 	for _, name := range runtimeLogNames {
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if err == nil && !info.Mode().IsRegular() {
@@ -31,16 +34,28 @@ func OpenRuntimeLog(dir string) (*RuntimeLog, error) {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
+		if name == runtimeLogNames[1] && err == nil {
+			hasPrevious = true
+		}
 	}
 	l := &RuntimeLog{dir: dir, limit: runtimeLogLimit}
 	if err := l.open(); err != nil {
 		return nil, err
 	}
+	// 旧版可能留有第二份归档。仅有这一份时保留它，文件被占用时留待下次启动处理。
+	legacy := filepath.Join(dir, legacyRuntimeLogName)
+	if info, err := os.Lstat(legacy); err == nil && info.Mode().IsRegular() {
+		if hasPrevious {
+			_ = os.Remove(legacy)
+		} else {
+			_ = os.Rename(legacy, filepath.Join(dir, runtimeLogNames[1]))
+		}
+	}
 	return l, nil
 }
 
 func (l *RuntimeLog) open() error {
-	f, err := os.OpenFile(filepath.Join(l.dir, "agent.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(filepath.Join(l.dir, runtimeLogNames[0]), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
@@ -58,13 +73,10 @@ func (l *RuntimeLog) rotate() error {
 		return err
 	}
 	l.file = nil
-	if err := os.Remove(filepath.Join(l.dir, "agent.log.2")); err != nil && !errors.Is(err, os.ErrNotExist) {
+	current := filepath.Join(l.dir, runtimeLogNames[0])
+	previous := filepath.Join(l.dir, runtimeLogNames[1])
+	if err := os.Rename(current, previous); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
-	}
-	for i := 1; i >= 0; i-- {
-		if err := os.Rename(filepath.Join(l.dir, runtimeLogNames[i]), filepath.Join(l.dir, runtimeLogNames[i+1])); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
 	}
 	return l.open()
 }

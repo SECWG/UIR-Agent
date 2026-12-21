@@ -16,8 +16,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Pinned upstream binaries and MIT license are documented in winpty/README.md.
-// They are private, per-terminal files; no PATH or working-directory DLL lookup.
+// winPTYFiles 包含固定版本的 WinPTY 组件及其许可证，来源见 winpty/README.md。
+// 每个终端使用独立目录，加载 DLL 时不搜索 PATH 或当前目录。
 //
 //go:embed winpty/amd64/*.gz winpty/LICENSE
 var winPTYFiles embed.FS
@@ -48,8 +48,7 @@ func (a *winPTYAPI) failure(operation string, native uintptr) error {
 
 var winPTYStringLength = windows.NewLazySystemDLL("kernel32.dll").NewProc("lstrlenW")
 
-// Copy a DLL-owned UTF-16 string without treating its integer address as a Go
-// pointer. The owning winpty object stays alive for the entire copy.
+// winPTYString 在 WinPTY 对象存活期间复制其持有的 UTF-16 字符串，避免将整数地址直接当作 Go 指针。
 func winPTYString(address uintptr) (string, error) {
 	if address == 0 {
 		return "", fmt.Errorf("winpty string unavailable")
@@ -133,7 +132,7 @@ func loadWinPTY() (*winPTYAPI, string, error) {
 }
 
 func removeWinPTYFiles(dir string) {
-	// Only the two files we created and their empty directory are removed.
+	// 只清理本次创建的两个文件及其所在的空目录。
 	for attempt := 0; attempt < 5; attempt++ {
 		_ = os.Remove(filepath.Join(dir, "winpty.dll"))
 		_ = os.Remove(filepath.Join(dir, "winpty-agent.exe"))

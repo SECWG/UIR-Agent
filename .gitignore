@@ -24,6 +24,7 @@ coverage.out
 
 # Runtime data and local configuration
 .data/
+.uir/
 .env
 .env.*
 !.env.example

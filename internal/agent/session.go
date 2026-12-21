@@ -21,29 +21,67 @@ import (
 	"github.com/coder/websocket"
 )
 
-type authFailure struct{ status int }
+type authFailure struct {
+	status int
+	code   string
+}
+
+func currentAccount() string {
+	if u, err := user.Current(); err == nil {
+		return u.Username
+	}
+	return ""
+}
+
+// basicHostInfo 仅刷新展示字段，沿用上线时的系统接口，不重新计算设备身份或发送 hello。
+func basicHostInfo() (any, error) {
+	name, err := management.Hostname()
+	if err != nil || strings.TrimSpace(name) == "" {
+		return nil, errors.New("HOST_INFO_UNAVAILABLE")
+	}
+	info := map[string]any{
+		"hostname": strings.TrimSpace(name), "os": runtime.GOOS, "arch": runtime.GOARCH,
+		"account": currentAccount(), "version": Version,
+	}
+	if addresses, ok := localAddresses(); ok {
+		info["ips"] = addresses
+	}
+	return info, nil
+}
 
 func (e *authFailure) Error() string {
-	return fmt.Sprintf("device access refused (HTTP %d); check device credentials and access authorization; after uninstall, use a newly generated connection command", e.status)
+	return fmt.Sprintf("device access refused (HTTP %d, %s): %s", e.status, e.code, accessFailureHint(e.code))
 }
 
 func session(ctx context.Context, client *http.Client, id state.Identity, e *execution.Engine, o Options) (bool, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	headers := http.Header{"Authorization": {"Bearer " + id.Credential}, "X-Device-Id": {id.DeviceID}}
+	hostname, installationKey := localInstallation(id.Server)
+	if installationKey != "" {
+		headers.Set("X-Agent-Installation-Key", installationKey)
+	}
 	if o.instanceID != "" {
 		headers.Set("X-Agent-Instance-Id", o.instanceID)
+	}
+	// 通过可选请求头协商能力，避免旧平台拒绝含未知字段的 hello。
+	headers.Set("X-Agent-Basic-Info", "1")
+	if o.CanRestart != nil {
+		headers.Set("X-Agent-Restart", "1")
+	}
+	if addresses, ok := localAddresses(); ok {
+		headers.Set("X-Agent-Local-IPs", strings.Join(addresses, ","))
 	}
 	c, res, err := websocket.Dial(dialCtx, strings.Replace(id.Server, "http", "ws", 1)+"/v1/agent/channel", &websocket.DialOptions{
 		HTTPClient:   client,
 		HTTPHeader:   headers,
-		Subprotocols: []string{"wg-ir.v1"},
+		Subprotocols: []string{"uir.v1"},
 	})
 	cancel()
 	if err != nil {
 		return false, dialFailure(err, res, id.DeviceID)
 	}
 	defer c.CloseNow()
-	if c.Subprotocol() != "wg-ir.v1" {
+	if c.Subprotocol() != "uir.v1" {
 		return false, errors.New("unsupported channel protocol")
 	}
 	c.SetReadLimit(protocol.MaxRunWireBytes)
@@ -58,11 +96,6 @@ func session(ctx context.Context, client *http.Client, id state.Identity, e *exe
 		defer stop()
 		return c.Write(writeCtx, websocket.MessageText, b)
 	}
-	hostname, _ := management.Hostname()
-	username := ""
-	if u, err := user.Current(); err == nil {
-		username = u.Username
-	}
 	hello := map[string]any{
 		"type":             "hello",
 		"version":          Version,
@@ -70,17 +103,18 @@ func session(ctx context.Context, client *http.Client, id state.Identity, e *exe
 		"arch":             runtime.GOARCH,
 		"shells":           terminal.Shells(),
 		"hostname":         hostname,
-		"user":             username,
+		"user":             currentAccount(),
 		"management":       true,
 		"terminal":         terminal.Available(),
 		"host_info":        true,
-		"uninstall":        uninstallAvailable(),
+		"uninstall":        uninstallAvailable() && !o.Relay.Enabled(),
 		"shutdown":         true,
-		"relay":            !o.DisableRelay,
+		"relay":            !o.DisableRelay && !o.Relay.Enabled(),
+		"agent_relay":      !o.DisableRelay && !o.Relay.Enabled(),
 		"command_encoding": protocol.CommandEncoding,
 	}
-	if key := state.InstallationKey(id.Server); key != "" {
-		hello["installation_key"] = key
+	if installationKey != "" {
+		hello["installation_key"] = installationKey
 	}
 	if err = write(hello); err != nil {
 		return false, err
@@ -89,7 +123,7 @@ func session(ctx context.Context, client *http.Client, id state.Identity, e *exe
 		return false, err
 	}
 	if o.OnReady != nil {
-		if err = o.OnReady(id.DeviceID, true); err != nil {
+		if err = o.OnReady(sessionCtx, id.DeviceID, StartupConnected); err != nil {
 			return false, err
 		}
 	}
@@ -137,7 +171,8 @@ func session(ctx context.Context, client *http.Client, id state.Identity, e *exe
 	defer e.SetSender(nil)
 	manual := management.New(sessionCtx, management.Options{
 		Client: client, Identity: id, PrivateDir: e.DataDir(),
-		Send: send, FileSlots: e.ManagementReadSlots(), RelayEnabled: !o.DisableRelay,
+		BasicInfo: basicHostInfo,
+		Send:      send, FileSlots: e.ManagementReadSlots(), RelayEnabled: !o.DisableRelay && !o.Relay.Enabled(),
 	})
 	defer func() {
 		end()
@@ -165,15 +200,27 @@ func session(ctx context.Context, client *http.Client, id state.Identity, e *exe
 			ID   string `json:"id"`
 		}
 		decoded := json.Unmarshal(raw, &envelope) == nil
-		if decoded && envelope.Type == "shutdown_request" {
-			if err := validateShutdown(raw); err != nil {
+		if decoded && (envelope.Type == "shutdown_request" || envelope.Type == "restart_request") {
+			if err := validateExitRequest(raw, envelope.Type); err != nil {
 				return true, err
 			}
-			// Acknowledge before closing the authenticated control channel.
-			if err := write(map[string]any{"type": "shutdown_response", "id": envelope.ID, "result": map[string]any{"accepted": true}}); err != nil {
+			response := "shutdown_response"
+			exit := errShutdown
+			if envelope.Type == "restart_request" {
+				response = "restart_response"
+				if envelope.ID == o.instanceID || !canRestart(o, id) {
+					if err := write(map[string]any{"type": response, "id": envelope.ID, "error": "AGENT_RESTART_UNAVAILABLE"}); err != nil {
+						return true, err
+					}
+					continue
+				}
+				exit = &RestartIntent{ID: envelope.ID}
+			}
+			// 先发送确认，再关闭控制连接。
+			if err := write(map[string]any{"type": response, "id": envelope.ID, "result": map[string]any{"accepted": true}}); err != nil {
 				return true, err
 			}
-			return true, errShutdown
+			return true, exit
 		}
 		if decoded && envelope.Type == "uninstall_request" {
 			intent, uninstallErr := prepareUninstall(e, raw, o, id)
@@ -183,7 +230,7 @@ func session(ctx context.Context, client *http.Client, id state.Identity, e *exe
 				}
 				continue
 			}
-			// Uninstall must reach the socket before the session and local identity are removed.
+			// 卸载确认写入连接后才能清理会话和本地身份。
 			if err = write(map[string]any{"type": "uninstall_response", "id": envelope.ID, "result": map[string]bool{"accepted": true}}); err != nil {
 				intent.abort()
 				e.CancelUninstall()

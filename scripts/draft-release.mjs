@@ -25,7 +25,7 @@ async function github(path, allowMissing = false) {
 
 async function currentDraft(waitForCreation = false) {
   if (releaseId === undefined) {
-    // Like gh release view, resolve draft pending tags through GraphQL.
+    // 草稿标签可能仍处于待定状态，先通过 GraphQL 按标签查询发布 ID。
     const result = JSON.parse(
       gh([
         "api",
@@ -50,7 +50,7 @@ async function currentDraft(waitForCreation = false) {
       throw new Error("Invalid release ID");
     releaseId = match.databaseId;
   }
-  // Pin the ID so a deleted/replaced draft cannot redirect subsequent uploads.
+  // 后续上传固定使用同一草稿 ID，避免误传到同名重建的草稿。
   let release;
   for (let attempt = 0; ; attempt++) {
     release = await github(`releases/${releaseId}`, true);
@@ -84,16 +84,6 @@ function gh(args) {
     maxBuffer: 4 * 1024 * 1024,
     windowsHide: true,
   });
-}
-
-function releaseBody(body, platform) {
-  const notes = (body ?? "")
-    .replace(/^Platform-(?:Min|Max-Exclusive):[^\r\n]*(?:\r?\n|$)/gim, "")
-    .trimStart();
-  const compatibility = [`Platform-Min: ${platform.min}`];
-  if (platform.maxExclusive)
-    compatibility.push(`Platform-Max-Exclusive: ${platform.maxExclusive}`);
-  return compatibility.join("\n") + (notes ? `\n\n${notes}` : "");
 }
 
 function deleteAsset(asset) {
@@ -150,7 +140,6 @@ try {
       "Draft contains unexpected attachments; review it before retrying",
     );
   if (!release) {
-    // Verify the existing tag, then retain the ID from the creation response.
     const ref = await github(`git/ref/tags/${encodeURIComponent(tag)}`);
     if (ref.ref !== `refs/tags/${tag}`)
       throw new Error("Release tag is missing");
@@ -173,7 +162,7 @@ try {
         "-f",
         `name=UIR-Agent ${prepared.version}`,
         "-f",
-        `body=${releaseBody("请等待构建流程成功结束，检查更新说明和附件后再手动发布。", prepared.platform)}`,
+        "body=请等待构建流程成功结束，检查更新说明和附件后再手动发布。",
       ]),
     );
     if (
@@ -186,23 +175,9 @@ try {
       throw new Error("Invalid draft creation response");
     releaseId = created.id;
     console.log(`Created draft ${tag} (ID ${releaseId})`);
-    release = await currentDraft(true);
+    await currentDraft(true);
   }
-  const body = releaseBody(release.body, prepared.platform);
-  if (body !== (release.body ?? "")) {
-    gh([
-      "api",
-      "--hostname",
-      "github.com",
-      "--method",
-      "PATCH",
-      `repos/${repository}/releases/${releaseId}`,
-      "-f",
-      `body=${body}`,
-    ]);
-    release = await currentDraft();
-  }
-  // Clean only the two retired attachments when resuming an older draft.
+  // 继续处理旧草稿时，只清理明确停用的附件。
   for (const name of obsoleteAttachments) {
     release = await currentDraft();
     for (const asset of release.assets.filter((entry) => entry.name === name)) {
@@ -211,7 +186,7 @@ try {
     }
   }
   console.log(`Uploading attachments to draft ${tag} (ID ${releaseId})`);
-  // Recheck draft state before each upload; never deliberately overwrite a published release.
+  // 上传期间可能有人手动发布，每次上传前都要重新确认草稿状态。
   for (const asset of prepared.assets) {
     release = await currentDraft();
     if (!release) throw new Error("Draft release could not be resolved");
@@ -244,8 +219,6 @@ try {
   release = await currentDraft();
   if (!release || release.assets.length !== prepared.assets.length)
     throw new Error("Incomplete draft release");
-  if (release.body !== releaseBody(release.body, prepared.platform))
-    throw new Error("Draft platform compatibility changed during upload");
   for (const expected of prepared.assets) {
     const matching = release.assets.filter(
       (asset) => asset.name === expected.name,

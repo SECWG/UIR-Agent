@@ -12,9 +12,9 @@ import { fileURLToPath } from "node:url";
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const releaseDirectory = resolve(root, "dist/release");
-const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const maxFileSize = 64 * 1024 * 1024;
-const maxTotalSize = 128 * 1024 * 1024;
+export const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+export const maxFileSize = 64 * 1024 * 1024;
+export const maxTotalSize = 128 * 1024 * 1024;
 const targets = [
   ["uir-agent-win-amd64.exe", "windows", "amd64"],
   ["uir-agent-win-arm64.exe", "windows", "arm64"],
@@ -26,6 +26,7 @@ const targets = [
   ["uir-agent-darwin-arm64", "darwin", "arm64"],
   ["uir-agent-win-amd64-legacy.exe", "windows", "amd64"],
 ];
+export const programNames = targets.map(([name]) => name);
 
 function requireValue(value, message) {
   if (!value) throw new Error(message);
@@ -43,44 +44,6 @@ export async function checkVersion(tag) {
     `Tag must be v${version}; received ${tag ?? "nothing"}`,
   );
   return version;
-}
-
-async function platformRange() {
-  const { platform } = JSON.parse(
-    await readFile(resolve(root, "release.config.json"), "utf8"),
-  );
-  requireValue(
-    platform && typeof platform === "object" && !Array.isArray(platform),
-    "Platform compatibility is not configured. Set a verified platform.min in release.config.json before preparing a release.",
-  );
-  const valid = (value) =>
-    typeof value === "string" &&
-    value.length <= 64 &&
-    stableVersion.test(value);
-  requireValue(
-    Object.keys(platform).every((key) =>
-      ["min", "maxExclusive"].includes(key),
-    ) &&
-      valid(platform.min) &&
-      (platform.maxExclusive === undefined || valid(platform.maxExclusive)),
-    "Invalid platform compatibility range",
-  );
-  if (platform.maxExclusive !== undefined) {
-    const lower = platform.min.split(".").map(BigInt);
-    const upper = platform.maxExclusive.split(".").map(BigInt);
-    const difference = lower.findIndex(
-      (value, index) => value !== upper[index],
-    );
-    requireValue(
-      difference >= 0 && lower[difference] < upper[difference],
-      "platform.maxExclusive must exceed platform.min",
-    );
-  }
-  return platform;
-}
-
-async function checkRelease(tag) {
-  return { version: await checkVersion(tag), platform: await platformRange() };
 }
 
 async function fingerprint(file) {
@@ -163,23 +126,19 @@ async function thirdPartyNotices() {
 }
 
 export async function readPreparedRelease(tag) {
-  const { version, platform } = await checkRelease(tag);
+  const version = await checkVersion(tag);
   const index = JSON.parse(
     await readFile(resolve(releaseDirectory, "latest.json"), "utf8"),
   );
   requireValue(
     Object.keys(index).every((key) =>
-      ["version", "tag", "platform", "packages"].includes(key),
+      ["version", "tag", "packages"].includes(key),
     ),
     "Unexpected release metadata",
   );
   requireValue(
     index.version === version && index.tag === tag,
     "Prepared release version mismatch",
-  );
-  requireValue(
-    JSON.stringify(index.platform) === JSON.stringify(platform),
-    "Prepared platform range mismatch",
   );
   const packages = await validatePackages(
     index.packages,
@@ -224,17 +183,17 @@ export async function readPreparedRelease(tag) {
       files.every((name) => names.includes(name)),
     "Unexpected release attachment",
   );
-  // Metadata and notices remain local build files, not Release attachments.
+  // 构建元数据和许可声明仅保存在本地，发布附件只包含各平台的程序。
   const assets = packages.map(({ name, size, sha256 }) => ({
     name,
     size,
     sha256,
   }));
-  return { version, tag, platform, assets };
+  return { version, tag, assets };
 }
 
 async function prepareRelease(tag) {
-  const { version, platform } = await checkRelease(tag);
+  const version = await checkVersion(tag);
   const standard = JSON.parse(
     await readFile(resolve(root, "dist/manifest.json"), "utf8"),
   );
@@ -281,7 +240,7 @@ async function prepareRelease(tag) {
   );
   await writeFile(
     resolve(releaseDirectory, "latest.json"),
-    JSON.stringify({ version, tag, platform, packages }, null, 2) + "\n",
+    JSON.stringify({ version, tag, packages }, null, 2) + "\n",
   );
   await readPreparedRelease(tag);
   console.log(
@@ -299,14 +258,8 @@ if (
       extra.length === 0 && ["check", "preflight", "prepare"].includes(command),
       "Usage: node scripts/release.mjs <check|preflight|prepare> vX.Y.Z",
     );
-    if (command === "check")
-      console.log(`Agent ${await checkVersion(tag)} matches ${tag}`);
-    else if (command === "preflight") {
-      const { version, platform } = await checkRelease(tag);
-      console.log(
-        `Agent ${version} matches ${tag}; platform >= ${platform.min}${platform.maxExclusive ? ` and < ${platform.maxExclusive}` : ""}`,
-      );
-    } else await prepareRelease(tag);
+    if (command === "prepare") await prepareRelease(tag);
+    else console.log(`Agent ${await checkVersion(tag)} matches ${tag}`);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

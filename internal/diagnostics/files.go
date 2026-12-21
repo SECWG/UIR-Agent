@@ -1,7 +1,7 @@
 package diagnostics
 
-// OwnedFiles returns the diagnostic files owned by this Agent instance. Callers
-// may use the returned copy for uninstall without changing rotation policy.
+// OwnedFiles 返回供卸载清理使用的日志文件名副本，调用方可独立修改。
 func OwnedFiles() []string {
-	return append(append([]string{}, runtimeLogNames...), crashLogNames...)
+	names := append([]string{}, runtimeLogNames...)
+	return append(append(names, legacyRuntimeLogName), crashLogNames...)
 }

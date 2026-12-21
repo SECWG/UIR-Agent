@@ -76,7 +76,7 @@ func resultFile(result *protocol.Result, id string) protocol.File {
 	return protocol.File{ID: id}
 }
 
-// Retrying uploads always uses the saved snapshot; it never re-executes a command.
+// transferFile 重试时读取已保存的快照，不重新执行命令。
 func (e *Engine) transferFile(ctx context.Context, client *http.Client, identity state.Identity, r *state.Record, fileID, path string) (bool, error) {
 	e.mu.Lock()
 	checkpoint := e.records[r.Run.ID].Transfers[fileID]
@@ -192,7 +192,7 @@ func upload(ctx context.Context, client *http.Client, id state.Identity, taskID 
 	return nil
 }
 
-// A moving transfer may outlive ten minutes. A stalled upload or receipt still times out.
+// transferContext 分别限制空闲时间和总时长。传输有进展时只重置空闲计时器。
 func transferContext(parent context.Context, idle, total time.Duration) (context.Context, func(), func()) {
 	ctx, cancel := context.WithTimeout(parent, total)
 	timer := time.AfterFunc(idle, cancel)

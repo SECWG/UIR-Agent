@@ -11,10 +11,10 @@ import (
 
 var uuidPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
-// ValidID validates a protocol UUID without exposing mutable validator state.
+// ValidID 按协议校验 UUID。
 func ValidID(value string) bool { return uuidPattern.MatchString(value) }
 
-// Command is decoded from command_b64 before validation and execution.
+// Command 由 command_b64 解码而来，校验通过后才能执行。
 type Command struct {
 	ToolID    string   `json:"tool_id,omitempty"`
 	Filename  string   `json:"filename,omitempty"`
@@ -29,7 +29,7 @@ type Command struct {
 	Paths     []string `json:"paths,omitempty"`
 }
 
-// Run is the normalized execution request; command.go owns its wire encoding.
+// Run 表示解码后的执行请求，传输编码由 command.go 处理。
 type Run struct {
 	Type    string            `json:"type"`
 	ID      string            `json:"task_id"`
@@ -81,7 +81,7 @@ type Fault struct {
 	Message string `json:"message"`
 }
 
-// Transfer reports file progress independently of the immutable task result.
+// Transfer 独立报告文件传输进度，任务的最终结果保持不变。
 type Transfer struct {
 	FileID  string `json:"file_id"`
 	State   string `json:"state"`

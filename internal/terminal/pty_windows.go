@@ -20,7 +20,7 @@ type windowsTerminal interface {
 
 type Process struct{ windowsTerminal }
 
-// Capability detection is independent of the standard/legacy build profile.
+// conPTYAvailable 检测当前系统是否支持 ConPTY，标准版和兼容版使用相同判断。
 var conPTYAvailable = conpty.IsConPtyAvailable
 
 func Available() bool {
@@ -61,7 +61,7 @@ func (t *conPTYTerminal) Write(p []byte) (int, error) { return t.console.Write(p
 func (t *conPTYTerminal) Resize(cols, rows int) error { return t.console.Resize(cols, rows) }
 func (t *conPTYTerminal) Close() {
 	t.once.Do(func() {
-		// ClosePseudoConsole may flush output while closing.
+		// ClosePseudoConsole 关闭时可能继续输出，需并发读完剩余数据以免阻塞。
 		go func() { _, _ = io.Copy(io.Discard, t.console) }()
 		_ = t.console.Close()
 	})

@@ -6,7 +6,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Windows 的 / 表示“此电脑”；枚举盘符不探测介质，避免未就绪磁盘阻塞导航。
+// browseFileRoot 将 Windows 的 / 映射到“此电脑”。枚举盘符时不访问介质，避免未就绪磁盘阻塞浏览。
 func browseFileRoot(request fileRequest) (any, bool, error) {
 	if request.Path != "/" && request.Path != `\` {
 		return nil, false, nil

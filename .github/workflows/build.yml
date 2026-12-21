@@ -12,7 +12,7 @@ on:
         default: build
         options: [build, draft]
       release_tag:
-        description: "draft 必填：已有版本标签，例如 v1.0.0"
+        description: "draft 必填：已有版本标签，例如 v1.1.0"
         type: string
 
 permissions:
@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   preflight:
-    name: Check build and release configuration
+    name: Check build source and Agent version
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -48,7 +48,7 @@ jobs:
               tag="$GITHUB_REF_NAME"
             fi
             if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-              echo "::error::Select draft and enter an existing stable release_tag, such as v1.0.0."
+              echo "::error::Select draft and enter an existing stable release_tag, such as v1.1.0."
               exit 1
             fi
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
@@ -69,13 +69,12 @@ jobs:
           CREATE_DRAFT: ${{ steps.select.outputs.draft }}
           RELEASE_TAG: ${{ steps.select.outputs.tag }}
         run: |
+          if [ -n "$RELEASE_TAG" ]; then
+            node scripts/release.mjs check "$RELEASE_TAG"
+          fi
           if [ "$CREATE_DRAFT" = "true" ]; then
-            node scripts/release.mjs preflight "$RELEASE_TAG"
-            echo "Release configuration passed for $RELEASE_TAG; build nine programs and prepare a draft." >> "$GITHUB_STEP_SUMMARY"
+            echo "Agent version matches $RELEASE_TAG. Building nine programs for the draft." >> "$GITHUB_STEP_SUMMARY"
           else
-            if [ -n "$RELEASE_TAG" ]; then
-              node scripts/release.mjs check "$RELEASE_TAG"
-            fi
             echo "Build only. No Release draft will be created." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

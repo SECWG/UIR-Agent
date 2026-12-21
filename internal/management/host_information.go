@@ -11,7 +11,7 @@ import (
 
 const hostInfoLimit = 192 * 1024
 
-// 每列独立编码，保留主机名、挂载路径中的空格和非 ASCII 字符。
+// parseHostInformation 逐列解码，保留主机名和挂载路径中的空格及非 ASCII 字符。
 func parseHostInformation(raw []byte) (map[string]any, error) {
 	bad := errors.New("HOST_INFO_INVALID")
 	if len(raw) > hostInfoLimit || !utf8.Valid(raw) {

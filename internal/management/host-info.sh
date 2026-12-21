@@ -12,9 +12,20 @@ emit() {
 }
 os=$(uname -s)
 host=$(hostname)
-kernel=$(uname -r)
 arch=$(uname -m)
 account=$(id -un)
+# SSH 基础信息刷新只读取主机标识和 IP，跳过后面的硬件采集。
+if [ "${1-}" = basic ]; then
+  addresses=
+  if command -v ip >/dev/null; then
+    addresses=$(ip -o addr show up | awk '$3=="inet" || $3=="inet6" {split($4,a,"/"); print a[1]}' | head -n 64)
+  elif command -v ifconfig >/dev/null; then
+    addresses=$(ifconfig -a | awk '/^[^[:space:]]/ {up=($0 ~ /[<,]UP[,>]/)} up && ($1=="inet" || $1=="inet6") {split($2,a,"%"); print a[1]}' | head -n 64)
+  fi
+  emit basic "$host" "$os" "$arch" "$account" "$addresses"
+  exit 0
+fi
+kernel=$(uname -r)
 uid=$(id -u)
 privilege=
 if [ "$uid" = 0 ]; then privilege=root; elif [ -n "$uid" ]; then privilege=user; fi

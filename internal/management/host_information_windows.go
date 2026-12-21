@@ -28,7 +28,7 @@ type memoryStatusEx struct {
 	AvailableExtendedVirtual         uint64
 }
 
-// 概览只调用系统接口和只读注册表，不启动 Shell、PowerShell 或外部采集程序。
+// collectHostInformation 通过系统接口和只读注册表采集概览，无需启动外部程序。
 func collectHostInformation(parent context.Context) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
@@ -44,7 +44,7 @@ func collectHostInformation(parent context.Context) (map[string]any, error) {
 	add := func(kind string, fields ...string) {
 		records.WriteString(kind)
 		for _, field := range fields {
-			// 保持与其他系统相同的字段边界，不把异常注册表值当作完整快照返回。
+			// 各系统共用字段长度限制，避免把异常注册表值作为完整快照返回。
 			if len(field) > 4096 || !utf8.ValidString(field) || strings.ContainsRune(field, 0) {
 				field = ""
 			}
@@ -82,7 +82,7 @@ func collectHostInformation(parent context.Context) (map[string]any, error) {
 				return nil, timeout
 			}
 			root, err := windows.UTF16PtrFromString(volume.Path)
-			// 不查询网络盘、光驱和可移动介质，避免不可用设备拖延基础概览。
+			// 跳过网络盘、光驱和可移动介质，避免未就绪的设备拖慢采集。
 			if err != nil || windows.GetDriveType(root) != windows.DRIVE_FIXED {
 				continue
 			}
@@ -126,7 +126,7 @@ func collectHostInformation(parent context.Context) (map[string]any, error) {
 			add("network", nic.Name, nic.HardwareAddr.String(), state, strings.Join(addresses, "\n"))
 		}
 	}
-	// 原生调用由系统返回；过期后不发布迟到的快照，也不另启无法取消的采集 goroutine。
+	// 系统调用无法取消。超时后丢弃迟到的快照，避免为此另起可能长期阻塞的协程。
 	if ctx.Err() != nil {
 		return nil, timeout
 	}
@@ -147,7 +147,7 @@ func readHostRegistryString(path, name string) string {
 }
 
 func windowsProductName(product string, build uint32, productType byte) string {
-	// Windows 11 的 ProductName 仍可能写作 Windows 10；服务器版本不适用此替换。
+	// Windows 11 的 ProductName 可能仍为 Windows 10。此修正不适用于服务器版本。
 	if productType == 1 && build >= 22000 && strings.HasPrefix(product, "Windows 10") {
 		return "Windows 11" + strings.TrimPrefix(product, "Windows 10")
 	}

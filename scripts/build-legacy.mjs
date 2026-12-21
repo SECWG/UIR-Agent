@@ -29,14 +29,7 @@ try {
   const binary = resolve(stage, name);
   execFileSync(
     toolchain.go,
-    [
-      "build",
-      "-trimpath",
-      "-ldflags=-s -w -X github.com/SECWG/UIR-Agent/internal/agent.BuildProfile=windows-legacy",
-      "-o",
-      binary,
-      "./cmd/ir-agent",
-    ],
+    ["build", "-trimpath", "-ldflags=-s -w", "-o", binary, "./cmd/ir-agent"],
     {
       cwd: root,
       env: {

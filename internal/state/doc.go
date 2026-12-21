@@ -1,5 +1,3 @@
-// Package state owns device identity, installation matching, private directories,
-// and durable task records. An exclusive store lock prevents concurrent instances
-// from mutating the same task cache. Its files and serialized formats must remain
-// stable across restarts and source reorganizations.
+// Package state 管理设备身份、安装标识、私有目录和持久化任务记录。
+// 任务库使用排他锁，防止多个实例同时修改同一份任务缓存。
 package state

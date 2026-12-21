@@ -1,4 +1,4 @@
 package agent
 
-// Version is shared by the running Agent and release packaging.
-const Version = "1.0.0"
+// Version 是运行时和发布包共用的版本号。
+const Version = "1.1.0"

@@ -15,9 +15,8 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// Identity updates are serialized independently of the running task store.
-// A repeated start may admit another conversation, but cannot take over live work.
-// The third result requests a background admission retry after startup; it is not stored.
+// prepareStart 用独立的身份锁串行处理接入，重复启动可以关联新会话，但不能接管已有任务。
+// 第三个返回值指示启动后是否需要在后台重试关联，仅对本次启动有效。
 func prepareStart(ctx context.Context, client *http.Client, o Options, server string) (state.Identity, *state.Store, bool, error) {
 	var id state.Identity
 	if err := state.PrepareDirectory(o.DataDir); err != nil {
@@ -28,7 +27,12 @@ func prepareStart(ctx context.Context, client *http.Client, o Options, server st
 		return id, nil, false, err
 	}
 	defer unlock()
-	id, err = state.LoadIdentity(o.DataDir, server, o.Recover)
+	if o.RestartID != "" {
+		// 重启只能读取已有身份，避免在空目录中生成新设备。
+		id, err = state.ReadIdentity(filepath.Join(o.DataDir, "identity.json"), server)
+	} else {
+		id, err = state.LoadIdentity(o.DataDir, server, o.Recover)
+	}
 	if err != nil {
 		return id, nil, false, err
 	}
@@ -45,7 +49,7 @@ func prepareStart(ctx context.Context, client *http.Client, o Options, server st
 	pending, pendingErr := state.ReadIdentity(pendingPath, server)
 	if pendingErr == nil && id.Joined && !id.Reenrolling &&
 		pending.Credential == id.Credential && pending.RecoveryCodeHash == id.RecoveryCodeHash {
-		// The validated receipt was committed; only cleanup was interrupted.
+		// 身份已按回执保存，只有临时文件清理被中断。
 		if err = os.Remove(pendingPath); err != nil {
 			return id, nil, false, err
 		}
@@ -76,10 +80,9 @@ func prepareStart(ctx context.Context, client *http.Client, o Options, server st
 		if joinErr != nil {
 			var duplicate *alreadyOnline
 			deviceRefused := errors.As(joinErr, &failure) &&
-				(failure.code == "DEVICE_AUTH_FAILED" || failure.code == "AGENT_UNINSTALL_PENDING" ||
-					failure.code == "DEVICE_REENROLLMENT_CODE_REQUIRED" || failure.code == "AGENT_CONNECTING")
-			// A connection claim is not a conversation-admission error: reconnecting
-			// with the old identity here would race the authorized joining instance.
+				(deviceIdentityRefused(failure.code) || failure.code == "AGENT_UNINSTALL_PENDING" ||
+					failure.code == "DEVICE_REENROLLMENT_CODE_REQUIRED" || failure.code == "AGENT_CONNECTING" || failure.code == "AGENT_CONNECTION_RELEASING")
+			// 实例占用期间不能退回旧身份重连，否则会与正在接入的实例争抢连接。
 			if completedRecovery || !id.Joined || deviceRefused || errors.As(joinErr, &duplicate) || ctx.Err() != nil {
 				return id, nil, false, joinErr
 			}
@@ -105,7 +108,7 @@ func prepareStart(ctx context.Context, client *http.Client, o Options, server st
 		if retryableEnrollment(admissionErr) {
 			return id, nil, false, admissionErr
 		}
-		log.Printf("Agent for device %s is already running; its connection and active tasks are unchanged", id.DeviceID)
+		log.Printf("Local Agent state for device %s is in use; online status is unconfirmed; this instance will exit without changing the existing process", id.DeviceID)
 		return id, nil, false, nil
 	}
 	if err != nil {

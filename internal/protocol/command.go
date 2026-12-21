@@ -9,12 +9,12 @@ import (
 	"unicode/utf8"
 )
 
-const ProtocolProduct = "WG-IR-Platform"
+const ProtocolProduct = "UIR-Platform"
 const CommandEncoding = "base64"
 const MaxRunWireBytes = 384 << 10
 const MaxCommandBytes = 256 << 10
 
-// Encoding belongs to transport; Run stays unchanged for execution and durable deduplication.
+// EncodedRun 仅用于传输。任务执行和持久化去重仍使用解码后的 Run。
 type EncodedRun struct {
 	Type       string            `json:"type"`
 	Product    string            `json:"product"`

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/SECWG/UIR-Agent/internal/management"
 	"github.com/SECWG/UIR-Agent/internal/protocol"
 	"github.com/SECWG/UIR-Agent/internal/state"
 )
@@ -22,6 +21,7 @@ func enroll(ctx context.Context, client *http.Client, id state.Identity, joinTok
 
 type joinReceipt struct {
 	Action         string `json:"action"`
+	MatchedBy      string `json:"matchedBy"`
 	DeviceID       string `json:"deviceId"`
 	ConversationID string `json:"conversationId"`
 	ScopeAdded     bool   `json:"scopeAdded"`
@@ -36,19 +36,19 @@ type joinFailure struct {
 }
 
 func (e *joinFailure) Error() string {
-	message := fmt.Sprintf("join HTTP %d (%s)", e.status, e.code)
-	if e.code == "JOIN_CODE_EXPIRED" || e.code == "DEVICE_REENROLLMENT_CODE_REQUIRED" {
-		message += "; generate a new connection command in the platform"
+	message := e.code
+	if e.status != http.StatusOK {
+		message = fmt.Sprintf("join HTTP %d (%s)", e.status, e.code)
+	}
+	if hint := accessFailureHint(e.code); hint != "" {
+		message += ": " + hint
 	}
 	return message
 }
 
 func enrollIdentity(ctx context.Context, client *http.Client, id state.Identity, joinToken string, recover bool, instanceID string) (joinReceipt, error) {
 	var ack joinReceipt
-	hostname, _ := management.Hostname()
-	if hostname == "" {
-		hostname = "IR endpoint"
-	}
+	hostname, installationKey := localInstallation(id.Server)
 	body := map[string]any{"deviceId": id.DeviceID, "credential": id.Credential, "hostname": hostname}
 	if instanceID != "" {
 		if !protocol.ValidID(instanceID) {
@@ -56,8 +56,8 @@ func enrollIdentity(ctx context.Context, client *http.Client, id state.Identity,
 		}
 		body["instanceId"] = instanceID
 	}
-	if key := state.InstallationKey(id.Server); key != "" {
-		body["installationKey"] = key
+	if installationKey != "" {
+		body["installationKey"] = installationKey
 	}
 	if id.Reenrolling {
 		body["reenroll"] = true
@@ -90,11 +90,15 @@ func enrollIdentity(ctx context.Context, client *http.Client, id state.Identity,
 		return ack, &joinFailure{"JOIN_REQUEST_FAILED", res.StatusCode}
 	}
 	if json.Unmarshal(b, &ack) != nil || !protocol.ValidID(ack.DeviceID) ||
-		(ack.Action != "" && ack.Action != "connect" && ack.Action != "already_online") {
+		(ack.Action != "" && ack.Action != "connect" && ack.Action != "already_online") ||
+		(ack.MatchedBy != "" && ack.MatchedBy != "credential" && ack.MatchedBy != "installation") {
 		return ack, errors.New("invalid join acknowledgment")
 	}
 	if ack.Action == "already_online" {
-		// This is a display-only identity, not permission to persist our candidate secret.
+		// 平台返回的在线设备 ID 仅供展示，本次生成的凭据尚未获准保存。
+		if ack.MatchedBy == "installation" {
+			return ack, fmt.Errorf("%w (matched device %s)", &joinFailure{"DEVICE_INSTALLATION_IN_USE", res.StatusCode}, ack.DeviceID)
+		}
 		return ack, &alreadyOnline{deviceID: ack.DeviceID}
 	}
 	if (recover && (!ack.Recovered || ack.Reenrolled)) ||

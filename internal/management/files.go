@@ -30,7 +30,7 @@ type remoteEntry struct {
 	Mode     string `json:"mode"`
 }
 
-// 当前目录按名称排序后分页；不递归子目录，不将浏览动作写成执行任务。
+// browseFiles 只对当前目录排序和分页，不递归遍历或创建执行任务。
 func browseFiles(ctx context.Context, private string, request fileRequest, directories *directoryCache) (any, error) {
 	if ctx.Err() != nil {
 		return nil, errors.New("REMOTE_READ_TIMEOUT")
@@ -46,7 +46,7 @@ func browseFiles(ctx context.Context, private string, request fileRequest, direc
 		return result, err
 	}
 	path := request.Path
-	// 裸盘符表示盘符根目录，不使用 Windows 为各盘保存的相对工作目录。
+	// 裸盘符指向盘符根目录，避免 Windows 将其解析为该盘上次使用的工作目录。
 	if runtime.GOOS == "windows" &&
 		len(path) == 2 &&
 		path[1] == ':' &&
@@ -81,7 +81,7 @@ func browseFiles(ctx context.Context, private string, request fileRequest, direc
 	if err != nil {
 		return nil, errors.New("REMOTE_PATH_UNAVAILABLE")
 	}
-	// 先排除设备和管道，避免打开特殊文件时阻塞文件处理名额。
+	// 先排除设备和管道，避免打开特殊文件时长期占用读取名额。
 	if request.Operation == "read" && !info.Mode().IsRegular() {
 		return nil, errors.New("REMOTE_NOT_REGULAR_FILE")
 	}

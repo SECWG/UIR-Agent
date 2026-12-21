@@ -16,8 +16,8 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// Identity is persisted independently of the running process's task database.
-// Credential is a device secret and must not be logged or sent to other origins.
+// Identity 保存在身份文件中，任务库也保存一份副本。
+// Credential 是设备凭据，不得写入日志或发送给其他平台。
 type Identity struct {
 	Server           string
 	DeviceID         string
@@ -33,38 +33,47 @@ func LoadIdentity(dir, server string, recover bool) (Identity, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return id, err
 	}
-	if _, err = os.Stat(filepath.Join(dir, "state.db")); err == nil {
-		// 旧版本数据只读取既有身份；占用、损坏或缺失都不能生成另一个设备。
-		s, openErr := OpenStore(dir)
-		if openErr != nil {
-			return id, fmt.Errorf("cannot migrate identity; stop the existing Agent and retry: %w", openErr)
-		}
-		missing := false
-		err = s.db.View(func(tx *bolt.Tx) error {
-			raw := tx.Bucket([]byte("identity")).Get([]byte("self"))
-			if raw == nil {
-				missing = true
-				return errors.New("existing task database has no identity; restore the identity file")
-			}
-			return json.Unmarshal(raw, &id)
-		})
-		s.Close()
-		if missing && recover {
-			id = Identity{Server: server, DeviceID: protocol.NewID(), Credential: NewSecret()}
-			err = nil
-		}
-		if err != nil {
-			return id, err
-		}
+	id, err = readDatabaseIdentity(dir)
+	switch {
+	case err == nil:
 		if err = validateIdentity(id, server); err != nil {
 			return id, err
 		}
-	} else if errors.Is(err, os.ErrNotExist) {
+	case errors.Is(err, os.ErrNotExist), recover && errors.Is(err, errMissingDatabaseIdentity):
 		id = Identity{Server: server, DeviceID: protocol.NewID(), Credential: NewSecret()}
-	} else {
+	default:
 		return id, err
 	}
 	return id, WriteIdentity(path, id)
+}
+
+var errMissingDatabaseIdentity = errors.New("existing task database has no identity; restore the identity file")
+
+// readDatabaseIdentity 也用于选择数据目录，读取期间不能创建或迁移数据库。
+func readDatabaseIdentity(dir string) (Identity, error) {
+	var id Identity
+	path := filepath.Join(dir, "state.db")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return id, err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return id, errors.New("invalid Agent state database")
+	}
+	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		return id, fmt.Errorf("cannot read saved identity; stop the existing Agent and retry: %w", err)
+	}
+	defer db.Close()
+	err = db.View(func(tx *bolt.Tx) error {
+		if bucket := tx.Bucket([]byte("identity")); bucket != nil {
+			if raw := bucket.Get([]byte("self")); raw != nil {
+				return json.Unmarshal(raw, &id)
+			}
+		}
+		return errMissingDatabaseIdentity
+	})
+	return id, err
 }
 
 func validateIdentity(id Identity, server string) error {
@@ -79,6 +88,14 @@ func validateIdentity(id Identity, server string) error {
 }
 
 func ReadIdentity(path, server string) (Identity, error) {
+	id, err := readIdentityFile(path)
+	if err != nil {
+		return id, err
+	}
+	return id, validateIdentity(id, server)
+}
+
+func readIdentityFile(path string) (Identity, error) {
 	var id Identity
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -94,7 +111,7 @@ func ReadIdentity(path, server string) (Identity, error) {
 	if err = json.Unmarshal(raw, &id); err != nil {
 		return id, errors.New("invalid saved Agent identity")
 	}
-	return id, validateIdentity(id, server)
+	return id, nil
 }
 
 func WriteIdentity(path string, id Identity) error {

@@ -73,7 +73,7 @@ func validRun(r protocol.Run) error {
 		return errors.New("file paths require collect command")
 	}
 	for k, v := range r.Env {
-		if strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) || strings.HasPrefix(strings.ToUpper(k), "WG_IR_") {
+		if strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) || strings.HasPrefix(strings.ToUpper(k), "UIR_") {
 			return errors.New("invalid task environment")
 		}
 	}

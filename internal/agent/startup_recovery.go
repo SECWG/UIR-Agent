@@ -12,9 +12,8 @@ import (
 	"github.com/SECWG/UIR-Agent/internal/state"
 )
 
-// Keep candidate credentials separate until the platform acknowledges them.
-// Both explicit recovery and automatic reenrollment retry the same pending secret,
-// including when the server committed an update but its response was lost.
+// finishIdentityUpdate 在平台确认前单独保存候选凭据。
+// 显式恢复和自动重新接入均复用这份凭据，以处理平台已保存更新但回执丢失的情况。
 func finishIdentityUpdate(ctx context.Context, client *http.Client, o Options, original state.Identity, saved *state.Identity, codeHash string, reenroll bool) (state.Identity, *state.Store, bool, error) {
 	if o.JoinToken == "" {
 		return original, nil, false, errors.New("identity update requires --join-token")
@@ -33,7 +32,7 @@ func finishIdentityUpdate(ctx context.Context, client *http.Client, o Options, o
 	if saved != nil {
 		pending = *saved
 	} else {
-		// Preserve the original in both durable locations before the first request.
+		// 发送首次请求前先把原身份存入任务库，避免恢复中断时丢失原凭据。
 		if err = store.SaveIdentity(original); err != nil {
 			return original, nil, false, err
 		}
@@ -49,9 +48,9 @@ func finishIdentityUpdate(ctx context.Context, client *http.Client, o Options, o
 		var failure *joinFailure
 		var duplicate *alreadyOnline
 		denied := errors.As(err, &duplicate) ||
-			(errors.As(err, &failure) && failure.status >= 400 && failure.status < 500 && !retryableEnrollment(err))
-		// Only a definitive first denial proves these credentials were not adopted.
-		// Temporary claims and unknown outcomes retain the candidate for replay.
+			(errors.As(err, &failure) && (failure.code == "DEVICE_INSTALLATION_IN_USE" ||
+				(failure.status >= 400 && failure.status < 500 && !retryableEnrollment(err))))
+		// 只有首次请求明确被拒绝时才能丢弃候选凭据。临时占用或结果不明时留待重试。
 		if saved == nil && denied {
 			if removeErr := os.Remove(pendingPath); removeErr != nil {
 				return original, nil, false, fmt.Errorf("discard unused pending identity: %w (join failed: %v)", removeErr, err)
