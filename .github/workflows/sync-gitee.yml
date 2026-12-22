@@ -4,44 +4,62 @@ on:
   push:
     branches: [main]
     tags: ["**"]
-  release:
-    types: [published]
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "补同步正式 Release 的标签，例如 v1.0.0。留空仅同步 main 和所有标签"
-        type: string
-        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: gitee-${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+  group: gitee-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   sync:
     if: >-
       github.repository == 'SECWG/UIR-Agent' &&
-      (github.event_name != 'push' || !github.event.deleted) &&
-      (github.event_name != 'release' || (!github.event.release.draft && !github.event.release.prerelease)) &&
-      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+      ((github.event_name == 'push' && !github.event.deleted) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
-      # 历史标签可能尚无同步脚本，始终从主分支运行，保留完整标签对象。
       - uses: actions/checkout@v6
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24.19.0
-      - name: Sync Git refs and published release
+      - name: Sync Git refs
+        shell: bash
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-        run: node scripts/sync-gitee.mjs
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          if [[ -z "$GITEE_TOKEN" ]]; then
+            echo "::error::Missing GITEE_TOKEN repository secret."
+            exit 1
+          fi
+
+          # 手动补同步主分支和所有标签。普通推送只同步对应引用，不强推或删除。
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            refs=("refs/heads/main:refs/heads/main" "refs/tags/*:refs/tags/*")
+          else
+            git check-ref-format "$GITHUB_REF"
+            refs=("$GITHUB_REF:$GITHUB_REF")
+          fi
+
+          # 认证头只对本次 Gitee 操作生效，不写入仓库或命令行。
+          auth=$(printf 'SECWG:%s' "$GITEE_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          unset GITEE_TOKEN
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://gitee.com/.extraheader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+          for attempt in 1 2 3; do
+            if git -c http.followRedirects=false push --no-follow-tags https://gitee.com/SECWG/UIR-Agent.git "${refs[@]}"; then
+              exit 0
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              exit 1
+            fi
+            sleep "$((attempt * 2))"
+          done

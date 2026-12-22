@@ -1,19 +1,10 @@
-name: Build and prepare release
+name: Build and publish release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  # 手动运行仅构建。发布失败时重跑对应标签的工作流。
   workflow_dispatch:
-    inputs:
-      mode:
-        description: "运行方式：build 仅构建，draft 生成 Release 草稿"
-        type: choice
-        required: true
-        default: build
-        options: [build, draft]
-      release_tag:
-        description: "draft 必填：已有版本标签，例如 v1.1.0"
-        type: string
 
 permissions:
   contents: read
@@ -21,61 +12,25 @@ permissions:
 jobs:
   preflight:
     name: Check build source and Agent version
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.repository == 'SECWG/UIR-Agent' && github.ref_type == 'tag' && !github.event.deleted)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      draft: ${{ steps.select.outputs.draft }}
-      tag: ${{ steps.select.outputs.tag }}
       commit: ${{ steps.check.outputs.commit }}
     steps:
-      - name: Select build source
-        id: select
-        env:
-          CREATE_DRAFT: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.mode == 'draft') }}
-          REQUESTED_TAG: ${{ inputs.release_tag }}
-        run: |
-          source_ref="$GITHUB_SHA"
-          tag=""
-          if [ "$CREATE_DRAFT" = "true" ]; then
-            if [ "$GITHUB_REPOSITORY" != "SECWG/UIR-Agent" ]; then
-              echo "::error::Release drafts can only be created in SECWG/UIR-Agent."
-              exit 1
-            fi
-            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-              tag="$REQUESTED_TAG"
-              source_ref="refs/tags/$tag"
-            else
-              tag="$GITHUB_REF_NAME"
-            fi
-            if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-              echo "::error::Select draft and enter an existing stable release_tag, such as v1.1.0."
-              exit 1
-            fi
-          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            tag="$GITHUB_REF_NAME"
-          fi
-          echo "draft=$CREATE_DRAFT" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "source_ref=$source_ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.select.outputs.source_ref }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
       - name: Validate before compiling
         id: check
-        env:
-          CREATE_DRAFT: ${{ steps.select.outputs.draft }}
-          RELEASE_TAG: ${{ steps.select.outputs.tag }}
         run: |
-          if [ -n "$RELEASE_TAG" ]; then
-            node scripts/release.mjs check "$RELEASE_TAG"
-          fi
-          if [ "$CREATE_DRAFT" = "true" ]; then
-            echo "Agent version matches $RELEASE_TAG. Building nine programs for the draft." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Build only. No Release draft will be created." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            node scripts/release.mjs check "$GITHUB_REF_NAME"
           fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -115,7 +70,6 @@ jobs:
             dist/manifest.json
 
   windows-legacy:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     needs: preflight
     runs-on: windows-latest
     timeout-minutes: 45
@@ -141,13 +95,13 @@ jobs:
             dist/windows-legacy/uir-agent-win-amd64-legacy.exe
             dist/windows-legacy/manifest.json
 
-  draft-release:
-    if: needs.preflight.outputs.draft == 'true' && github.repository == 'SECWG/UIR-Agent'
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'SECWG/UIR-Agent' && !github.event.deleted
     needs: [preflight, standard, windows-legacy]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
-      group: agent-release-${{ needs.preflight.outputs.tag }}
+      group: agent-release-${{ github.ref }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -155,6 +109,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
@@ -167,12 +122,8 @@ jobs:
           name: agent-windows-legacy
           path: dist/windows-legacy
       - name: Prepare release attachments
-        env:
-          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-        run: node scripts/release.mjs prepare "$RELEASE_TAG"
-      - name: Create or update draft
+        run: node scripts/release.mjs prepare "$GITHUB_REF_NAME"
+      - name: Verify all nine programs and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_MODE: ${{ inputs.mode }}
-          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-        run: node scripts/draft-release.mjs
+        run: node scripts/publish-release.mjs

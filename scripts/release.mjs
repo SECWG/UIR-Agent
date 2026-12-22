@@ -12,9 +12,9 @@ import { fileURLToPath } from "node:url";
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const releaseDirectory = resolve(root, "dist/release");
-export const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-export const maxFileSize = 64 * 1024 * 1024;
-export const maxTotalSize = 128 * 1024 * 1024;
+const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const maxFileSize = 64 * 1024 * 1024;
+const maxTotalSize = 128 * 1024 * 1024;
 const targets = [
   ["uir-agent-win-amd64.exe", "windows", "amd64"],
   ["uir-agent-win-arm64.exe", "windows", "arm64"],
@@ -26,7 +26,6 @@ const targets = [
   ["uir-agent-darwin-arm64", "darwin", "arm64"],
   ["uir-agent-win-amd64-legacy.exe", "windows", "amd64"],
 ];
-export const programNames = targets.map(([name]) => name);
 
 function requireValue(value, message) {
   if (!value) throw new Error(message);
